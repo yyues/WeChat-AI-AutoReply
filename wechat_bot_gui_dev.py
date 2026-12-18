@@ -24,8 +24,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.dialogs import ChunkPreviewDialog, NewNoteDialog, PersonaEditDialog
+from ui.dialogs import (
+    ChunkPreviewDialog,
+    ContactProfileDialog,
+    MyPersonaEditDialog,
+    NewNoteDialog,
+)
 from ui.pages import (
+    AnalyzePage,
     EnginePage,
     HomePage,
     KnowledgeBasePage,
@@ -45,6 +51,21 @@ try:
     import media_vision as mv_engine
 except Exception:
     mv_engine = None
+
+try:
+    import skills_engine
+except Exception:
+    skills_engine = None
+
+try:
+    import chat_prompt_builder
+except Exception:
+    chat_prompt_builder = None
+
+try:
+    import wechat_db_engine as db_engine
+except Exception:
+    db_engine = None
 
 # Force UTF-8 stdout when available (pythonw may have stdout=None)
 if hasattr(sys.stdout, "reconfigure") and sys.stdout is not None:
@@ -396,6 +417,60 @@ def get_wechat_hwnd(force_refresh: bool = False):
 DEFAULT_PRESET_KEY = "🌟 真人日常 · 随和自然 (默认)"
 CUSTOM_PRESET_KEY = "✏️ 自由定制"
 
+DEFAULT_CHAT_ANALYZE_PROMPT = (
+    "你是账号主人的联系人档案整理助手，正在根据微信聊天记录完善好友/群聊【{friend}】的档案。"
+    "只依据记录内容，不臆测隐私、不编造未出现的信息。"
+    "如果提供了已有档案（包含用户手工微调），请把它当作已知事实完整保留并在其基础上合并补全，"
+    "只更新明显过时或被新记录推翻的内容，不丢失已有注意事项与事件。\n"
+    "请仅输出一个 JSON 对象，不要 Markdown 代码围栏、标题或任何解释，格式如下：\n"
+    "{\n"
+    '  "persona": "对TA的关系定位与代聊说话方式（1~3句）",\n'
+    '  "basic_info": "对方基本信息：身份/关系/工作或学业/家庭/偏好/性格/近况",\n'
+    '  "cautions": "称呼、雷区、禁忌、不能主动提的事",\n'
+    '  "events": [{"time": "2026-05-20 或 2026-05 或 上周 或 未注明", "event": "事件描述"}]\n'
+    "}\n"
+    "字段要求：\n"
+    "1. persona 是账号主人和 TA 相处时的关系定位与说话方式，简洁自然。\n"
+    "2. basic_info 只写记录中有依据的基本信息，并整合已有档案中的事实。\n"
+    "3. cautions 写称呼、雷区、禁忌、不能主动提的事；没有就填空字符串。\n"
+    "4. events 是关键事件节点，无论大小都要记录：工作/学业变化、考试面试、搬家出行、恋爱家庭、健康情绪、"
+    "聚会约定、承诺、借钱送礼、矛盾冲突、兴趣偏好变化、重要日期、近期计划、反复提到的小事等。"
+    "每条必须有明确事实依据；能识别时间就写具体日期（2026-05-20 / 2026-05），"
+    "只能判断相对时间就保留原表述（如“上周”“去年冬天”），确实没有就写“未注明”。"
+    "群聊事件保留相关成员称呼（如“张三：下月去上海出差”）；同一事件合并去重，按时间顺序排列。\n"
+    "记录不足的字段填空字符串或空数组，不要编造。"
+)
+
+DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT = (
+    "你是账号主人的联系人档案整理助手，正在分析好友/群聊【{friend}】的第 {index}/{total} 段历史聊天记录（按时间从旧到新）。"
+    "只依据本段记录提取事实，不臆测隐私、不编造未出现的信息。\n"
+    "请仅输出一个 JSON 对象，不要 Markdown 代码围栏或任何解释，格式如下：\n"
+    "{\n"
+    '  "persona": "本段体现的对TA关系定位与代聊说话方式",\n'
+    '  "basic_info": "本段体现的对方基本信息",\n'
+    '  "cautions": "本段体现的称呼、雷区、禁忌、不能主动提的事",\n'
+    '  "events": [{"time": "2026-05-20 或 2026-05 或 上周 或 未注明", "event": "事件描述"}]\n'
+    "}\n"
+    "重点完整提取本段出现的所有关键事件节点（无论大小：工作/学业、考试面试、搬家出行、恋爱家庭、健康情绪、"
+    "聚会约定、承诺、借钱送礼、矛盾冲突、兴趣偏好、重要日期、近期计划、小事等），每条写清事实依据；"
+    "能识别日期写具体日期，只能判断相对时间保留原表述（如“上周”），确实没有写“未注明”；"
+    "群聊事件保留相关成员称呼；同一事件合并去重。本段没有信息的字段填空字符串或空数组，不要编造。"
+)
+
+DEFAULT_CHAT_ANALYZE_MERGE_PROMPT = (
+    "你是账号主人的联系人档案整理助手，正在合并好友/群聊【{friend}】多段聊天记录的结构化提取结果（共 {count} 段）。"
+    "只依据给出的内容，不臆测隐私、不编造未出现的信息。\n"
+    "请合并去重，仅输出一个结构相同的 JSON 对象（不要 Markdown 代码围栏或解释）：\n"
+    "{\n"
+    '  "persona": "对TA的关系定位与代聊说话方式（1~3句）",\n'
+    '  "basic_info": "整合后的对方基本信息",\n'
+    '  "cautions": "整合后的称呼、雷区、禁忌、不能主动提的事",\n'
+    '  "events": [{"time": "时间", "event": "事件描述"}]\n'
+    "}\n"
+    "要求：所有段中出现的关键事件节点无论大小都要完整保留，同一事件合并去重并按时间顺序排列；"
+    "没有信息的字段填空字符串或空数组，不要编造。"
+)
+
 DEFAULT_PROMPTS = {
     "🌟 真人日常 · 随和自然 (默认)": (
         "你就是微信账号主人本人，正在用手机随手回好友微信。请用第一人称自然口语回复，像平时和熟人发微信一样轻松接地气："
@@ -595,6 +670,8 @@ class _BridgeSignals(QObject):
     monitorUpdated = Signal(str, str, str, str, str, bool, int)
     sandboxFinished = Signal(str)
     botActionFinished = Signal(str, str, str)
+    chatAnalyzeFinished = Signal(str, str, str)
+    chatAnalyzeProgress = Signal(str)
 
 
 class WeChatBotGUI(FramelessMainWindow):
@@ -620,6 +697,7 @@ class WeChatBotGUI(FramelessMainWindow):
         self._bot_pid_lock = threading.Lock()
         self._cached_bot_pid = None
         self._bot_action_busy = False
+        self._chat_analyze_busy = False
         self._last_ui_wx = None
         self._last_ui_bot = None
         self._last_ui_offscreen = None
@@ -628,6 +706,8 @@ class WeChatBotGUI(FramelessMainWindow):
         self._signals.monitorUpdated.connect(self._apply_monitor_state)
         self._signals.sandboxFinished.connect(self._on_sandbox_finished)
         self._signals.botActionFinished.connect(self._on_bot_action_finished)
+        self._signals.chatAnalyzeFinished.connect(self._on_chat_analyze_finished)
+        self._signals.chatAnalyzeProgress.connect(self._on_chat_analyze_progress)
 
         self._route_map: dict[str, QWidget] = {}
         self._persona_resize_timer = QTimer(self)
@@ -639,8 +719,16 @@ class WeChatBotGUI(FramelessMainWindow):
         self._connect_signals()
         self._selection_guards = [
             (
-                self.promptPage.tblPersonas,
-                (self.promptPage.btnEditPersona, self.promptPage.btnDelPersona),
+                self.promptPage.tblMyProfiles,
+                (
+                    self.promptPage.btnEditMyProfile,
+                    self.promptPage.btnDelMyProfile,
+                    self.promptPage.btnSetDefaultMyProfile,
+                ),
+            ),
+            (
+                self.promptPage.tblContactProfiles,
+                (self.promptPage.btnEditProfile, self.promptPage.btnDelProfile),
             ),
             (self.whitelistPage.listWl, (self.whitelistPage.btnDelWl,)),
             (self.whitelistPage.listBl, (self.whitelistPage.btnDelBl,)),
@@ -659,8 +747,10 @@ class WeChatBotGUI(FramelessMainWindow):
         self.load_settings_to_ui()
         theme_manager.register_window(self)
         self.start_background_monitors()
+        self._log_operation("控制中心已启动", "运行日志开始记录")
         if self._config_load_error:
             err_msg = self._config_load_error
+            self._log_operation("配置加载异常", err_msg.replace("\n", " ")[:300])
             QTimer.singleShot(
                 200,
                 lambda msg=err_msg: self._alert_error("配置文件语法异常已自动备份", msg),
@@ -692,16 +782,10 @@ class WeChatBotGUI(FramelessMainWindow):
 
     @staticmethod
     def _resolve_icon_path() -> str:
-        for fname in (
-            "wechat_sky_blue_unread_ai_v4.ico",
-            "wechat_sky_blue_v2.ico",
-            "wechat_sky_blue_ai_v3.ico",
-            "wechat_blue.ico",
-        ):
-            for base_dir in (WORKSPACE_DIR, RESOURCE_DIR):
-                p = os.path.join(base_dir, fname)
-                if os.path.exists(p):
-                    return p
+        for base_dir in (WORKSPACE_DIR, RESOURCE_DIR):
+            p = os.path.join(base_dir, "wechat_proactive_ai.ico")
+            if os.path.exists(p):
+                return p
         return ""
 
     def _init_pages(self):
@@ -716,7 +800,8 @@ class WeChatBotGUI(FramelessMainWindow):
             "启动前请将微信左侧消息列表滑至顶层，防止消息识别不到"
         )
         self.enginePage = EnginePage(self)
-        self.promptPage = PromptPage(list(DEFAULT_PROMPTS.keys()), self)
+        self.promptPage = PromptPage(self)
+        self.analyzePage = AnalyzePage(self)
         self.whitelistPage = WhitelistPage(self)
         self.kbPage = KnowledgeBasePage(pdf_supported=pdf_ok, parent=self)
         self.sandboxPage = SandboxPage(self)
@@ -733,6 +818,8 @@ class WeChatBotGUI(FramelessMainWindow):
             self.sidebar.setCurrentRoute(route_key)
             if route_key == "prompt":
                 QTimer.singleShot(0, self._sync_personas_table_heights)
+            elif route_key == "analyze":
+                QTimer.singleShot(0, self._refresh_chat_analyze_friends)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -745,7 +832,8 @@ class WeChatBotGUI(FramelessMainWindow):
     def _init_navigation(self):
         self._register_page("home", self.homePage, "home", "控制台")
         self._register_page("engine", self.enginePage, "settings", "AI 引擎")
-        self._register_page("prompt", self.promptPage, "edit", "人设词")
+        self._register_page("prompt", self.promptPage, "edit", "聊天 Prompt")
+        self._register_page("analyze", self.analyzePage, "search", "AI 解析")
         self._register_page("whitelist", self.whitelistPage, "people", "白名单")
         self._register_page("kb", self.kbPage, "book", "知识库")
         self._register_page("sandbox", self.sandboxPage, "bot", "测试沙盒")
@@ -780,15 +868,24 @@ class WeChatBotGUI(FramelessMainWindow):
         )
 
         # Prompt page
-        self.promptPage.cboPresets.currentTextChanged.connect(self.on_preset_change)
-        self.promptPage.txtPrompt.textChanged.connect(self.on_prompt_text_change)
-        self.promptPage.btnSavePrompt.clicked.connect(
-            lambda: self.save_ui_to_config(show_msg=True)
+        self.promptPage.btnAddMyProfile.clicked.connect(self.add_my_profile)
+        self.promptPage.btnEditMyProfile.clicked.connect(self.edit_my_profile)
+        self.promptPage.btnDelMyProfile.clicked.connect(self.delete_my_profile)
+        self.promptPage.btnSetDefaultMyProfile.clicked.connect(self.set_default_my_profile)
+        self.promptPage.tblMyProfiles.doubleClicked.connect(self.edit_my_profile)
+        self.promptPage.btnAddProfile.clicked.connect(self.add_contact_profile)
+        self.promptPage.btnEditProfile.clicked.connect(self.edit_contact_profile)
+        self.promptPage.btnDelProfile.clicked.connect(self.delete_contact_profile)
+        self.promptPage.tblContactProfiles.doubleClicked.connect(self.edit_contact_profile)
+
+        # Analyze page
+        self.analyzePage.cboChatAnalyzeFriend.currentIndexChanged.connect(
+            self._on_chat_analyze_friend_picked
         )
-        self.promptPage.btnAddPersona.clicked.connect(self.add_friend_persona)
-        self.promptPage.btnEditPersona.clicked.connect(self.edit_friend_persona)
-        self.promptPage.btnDelPersona.clicked.connect(self.delete_friend_persona)
-        self.promptPage.tblPersonas.doubleClicked.connect(self.edit_friend_persona)
+        self.analyzePage.btnChatAnalyzeRun.clicked.connect(self.run_chat_analyze)
+        self.analyzePage.btnChatAnalyzeResetPrompt.clicked.connect(
+            self.reset_chat_analyze_prompt
+        )
 
         # Whitelist page
         self.whitelistPage.swWlMode.checkedChanged.connect(
@@ -828,6 +925,7 @@ class WeChatBotGUI(FramelessMainWindow):
         """Toggle between Light and Dark themes."""
         is_dark = theme_manager.toggle()
         mode_name = "深色模式" if is_dark else "浅色模式"
+        self._log_operation("切换界面主题", mode_name)
         self._toast_info("主题已切换", f"当前已切换至{mode_name}")
 
     def _toast_success(self, title: str, content: str):
@@ -862,6 +960,23 @@ class WeChatBotGUI(FramelessMainWindow):
             return bool(box.exec())
         finally:
             box.deleteLater()
+
+    def _log_operation(self, action: str, detail: str = ""):
+        """将所有控制中心操作写入运行日志（线程安全）。"""
+        line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 🖥️ [控制中心] {action}"
+        if detail:
+            line += f" | {detail}"
+        try:
+            lock = getattr(self, "_log_lock", None)
+            if lock is not None:
+                with lock:
+                    with open(LOG_FILE, "a", encoding="utf-8") as f:
+                        f.write(line + "\n")
+            else:
+                with open(LOG_FILE, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+        except Exception:
+            pass
 
     @staticmethod
     def _sanitize_window_rect(rect_val) -> tuple[int, int, int, int]:
@@ -923,6 +1038,10 @@ class WeChatBotGUI(FramelessMainWindow):
 
     def closeEvent(self, event):
         """Stop background AI daemon and restore off-screen WeChat window on exit."""
+        try:
+            self._log_operation("控制中心正在关闭", "将停止后台守护进程并还原微信窗口")
+        except Exception:
+            pass
         # 1) 先停掉界面监控，避免退出过程中的回调继续触发
         self.is_monitoring = False
 
@@ -976,9 +1095,14 @@ class WeChatBotGUI(FramelessMainWindow):
                 "temperature": 0.7,
             },
             "system_prompt": DEFAULT_PROMPTS["🌟 真人日常 · 随和自然 (默认)"],
-            "prompt_preset": "🌟 真人日常 · 随和自然 (默认)",
-            "custom_prompt": DEFAULT_PROMPTS["✏️ 自由定制"],
-            "friend_personas": {},
+            "default_persona": "默认",
+            "chat_analyze_prompt": DEFAULT_CHAT_ANALYZE_PROMPT,
+            "chat_analyze_time_range": "1y",
+            "chat_analyze_chunk_chars": 12000,
+            "chat_analyze_max_chunks": 40,
+            "chat_analyze_max_messages": 50000,
+            "chat_analyze_chunk_prompt": DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT,
+            "chat_analyze_merge_prompt": DEFAULT_CHAT_ANALYZE_MERGE_PROMPT,
             "reply_prefix": "[AI自动回复] ",
             "include_prefix": False,
             "whitelist_mode": True,
@@ -993,6 +1117,12 @@ class WeChatBotGUI(FramelessMainWindow):
             ],
             "reply_delay_seconds": 0.0,
             "check_interval_seconds": 0.8,
+            "reply_debounce_seconds": 0.8,
+            "context_history_count": 20,
+            "context_history_max_chars": 3000,
+            "wechat_data_dir": "",
+            "wechat_account": "",
+            "wechat_source": {"interval": 1.0, "resolve_refresh_seconds": 30.0},
             "auto_focus_wechat": False,
             "ignored_keywords": [
                 "按住鼠标",
@@ -1040,6 +1170,14 @@ class WeChatBotGUI(FramelessMainWindow):
                         if isinstance(fp, dict)
                         else {}
                     )
+                    default["friend_skills"] = (
+                        skills_engine.sanitize_friend_skills(default.get("friend_skills"))
+                        if skills_engine is not None
+                        else (default.get("friend_skills") if isinstance(default.get("friend_skills"), dict) else {})
+                    )
+                    _prompt_builder_mod = globals().get("chat_prompt_builder")
+                    if _prompt_builder_mod is not None:
+                        default = _prompt_builder_mod.normalize_chat_prompt_config(default)
                     wl = default.get("whitelist")
                     default["whitelist"] = (
                         [w for w in wl if isinstance(w, str)]
@@ -1079,6 +1217,50 @@ class WeChatBotGUI(FramelessMainWindow):
                         kb_merged.get("max_context_chars", 1800), 1800, 500, 6000
                     )
                     default["knowledge_base"] = kb_merged
+                    default["wechat_data_dir"] = str(default.get("wechat_data_dir") or "").strip()
+                    default["wechat_account"] = str(default.get("wechat_account") or "").strip()
+                    ws = default.get("wechat_source")
+                    ws_merged = {"interval": 1.0, "resolve_refresh_seconds": 30.0}
+                    if isinstance(ws, dict):
+                        ws_merged.update(ws)
+                    ws_merged["interval"] = round(
+                        _to_float(ws_merged.get("interval", 1.0), 1.0, 0.5, 10.0), 2
+                    )
+                    ws_merged["resolve_refresh_seconds"] = round(
+                        _to_float(ws_merged.get("resolve_refresh_seconds", 30.0), 30.0, 5.0, 600.0),
+                        1,
+                    )
+                    default["wechat_source"] = ws_merged
+                    default["reply_debounce_seconds"] = round(
+                        _to_float(default.get("reply_debounce_seconds", 0.8), 0.8, 0.0, 5.0), 2
+                    )
+                    default["context_history_count"] = _to_int(
+                        default.get("context_history_count", 20), 20, 5, 100
+                    )
+                    default["context_history_max_chars"] = _to_int(
+                        default.get("context_history_max_chars", 3000), 3000, 500, 10000
+                    )
+                    if db_engine is not None:
+                        default["chat_analyze_time_range"] = db_engine.normalize_chat_analyze_range(
+                            default.get("chat_analyze_time_range", "1y")
+                        )
+                    elif str(default.get("chat_analyze_time_range") or "") not in (
+                        "1m", "3m", "6m", "1y", "2y", "3y", "4y", "5y"
+                    ):
+                        default["chat_analyze_time_range"] = "1y"
+                    default["chat_analyze_chunk_chars"] = _to_int(
+                        default.get("chat_analyze_chunk_chars", 12000), 12000, 2000, 60000
+                    )
+                    default["chat_analyze_max_chunks"] = _to_int(
+                        default.get("chat_analyze_max_chunks", 40), 40, 1, 200
+                    )
+                    default["chat_analyze_max_messages"] = _to_int(
+                        default.get("chat_analyze_max_messages", 50000), 50000, 100, 200000
+                    )
+                    if not str(default.get("chat_analyze_chunk_prompt") or "").strip():
+                        default["chat_analyze_chunk_prompt"] = DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT
+                    if not str(default.get("chat_analyze_merge_prompt") or "").strip():
+                        default["chat_analyze_merge_prompt"] = DEFAULT_CHAT_ANALYZE_MERGE_PROMPT
             except Exception as e:
                 print(f"Error loading config: {e}")
                 bak_note = ""
@@ -1126,6 +1308,7 @@ class WeChatBotGUI(FramelessMainWindow):
                     os.remove(tmp_path)
                 except Exception:
                     pass
+            self._log_operation("保存配置失败", str(e))
             self._alert_error("保存失败", f"保存配置文件失败: {e}")
             return False
 
@@ -1164,38 +1347,27 @@ class WeChatBotGUI(FramelessMainWindow):
         self.enginePage.swImgVision.setChecked(bool(c.get("enable_image_vision", True)))
         self.enginePage.swVoiceText.setChecked(bool(c.get("enable_voice_to_text", False)))
 
-        # Prompt & preset restoration (兼容旧版预设名称映射)
-        sys_prompt = (c.get("system_prompt") or DEFAULT_PROMPTS[DEFAULT_PRESET_KEY]).strip()
-        self.promptPage.txtPrompt.blockSignals(True)
-        self.promptPage.txtPrompt.setPlainText(sys_prompt)
-        self.promptPage.txtPrompt.blockSignals(False)
-        self.promptPage.lblPromptChars.setText(f"{len(sys_prompt)} 字")
-
-        raw_saved_preset = (c.get("prompt_preset") or "").strip()
-        saved_preset = LEGACY_PRESET_MAP.get(raw_saved_preset, raw_saved_preset)
-        target_preset = CUSTOM_PRESET_KEY
-        if saved_preset and saved_preset in DEFAULT_PROMPTS:
-            target_preset = saved_preset
-        else:
-            for k, v in DEFAULT_PROMPTS.items():
-                if k != CUSTOM_PRESET_KEY and v.strip() == sys_prompt:
-                    target_preset = k
-                    break
-
-        self.promptPage.cboPresets.blockSignals(True)
-        idx = self.promptPage.cboPresets.findText(target_preset)
-        if idx >= 0:
-            self.promptPage.cboPresets.setCurrentIndex(idx)
-        self.promptPage.cboPresets.blockSignals(False)
-
-        if target_preset == CUSTOM_PRESET_KEY and sys_prompt:
-            self.config_data["custom_prompt"] = sys_prompt
-        elif "custom_prompt" not in self.config_data:
-            self.config_data["custom_prompt"] = c.get(
-                "custom_prompt", DEFAULT_PROMPTS[CUSTOM_PRESET_KEY]
-            )
-
-        self.refresh_friend_personas_table()
+        # 聊天 Prompt 配置：我的档案与联系人档案统一归档在知识库
+        self._migrate_legacy_profiles_to_kb()
+        sys_prompt = (self.config_data.get("system_prompt") or DEFAULT_PROMPTS[DEFAULT_PRESET_KEY]).strip()
+        self.config_data["system_prompt"] = sys_prompt
+        self.refresh_my_profiles_table()
+        self.refresh_contact_profiles_table()
+        self._refresh_chat_analyze_friends()
+        analyze_prompt = str(
+            c.get("chat_analyze_prompt") or DEFAULT_CHAT_ANALYZE_PROMPT
+        ).strip()
+        self.analyzePage.txtChatAnalyzePrompt.setPlainText(
+            analyze_prompt or DEFAULT_CHAT_ANALYZE_PROMPT
+        )
+        range_key = (
+            db_engine.normalize_chat_analyze_range(c.get("chat_analyze_time_range", "1y"))
+            if db_engine is not None
+            else str(c.get("chat_analyze_time_range", "1y") or "1y")
+        )
+        range_idx = self.analyzePage.cboChatAnalyzeRange.findData(range_key)
+        if range_idx >= 0:
+            self.analyzePage.cboChatAnalyzeRange.setCurrentIndex(range_idx)
 
         # Whitelist / Blacklist
         self.whitelistPage.swWlMode.blockSignals(True)
@@ -1252,14 +1424,21 @@ class WeChatBotGUI(FramelessMainWindow):
             self.enginePage.swVoiceText.isChecked()
         )
 
-        cur_prompt = self.promptPage.txtPrompt.toPlainText().strip()
-        cur_preset = self.promptPage.cboPresets.currentText()
+        cur_prompt = (
+            (self.config_data.get("system_prompt") or "")
+            or DEFAULT_PROMPTS[DEFAULT_PRESET_KEY]
+        ).strip()
         self.config_data["system_prompt"] = cur_prompt
-        self.config_data["prompt_preset"] = cur_preset
-        if cur_preset == CUSTOM_PRESET_KEY or cur_prompt not in DEFAULT_PROMPTS.values():
-            self.config_data["custom_prompt"] = cur_prompt
+        self.config_data.setdefault("default_persona", "默认")
 
         self.config_data["whitelist_mode"] = bool(self.whitelistPage.swWlMode.isChecked())
+        self.config_data["chat_analyze_prompt"] = (
+            self.analyzePage.txtChatAnalyzePrompt.toPlainText().strip()
+            or DEFAULT_CHAT_ANALYZE_PROMPT
+        )
+        self.config_data["chat_analyze_time_range"] = (
+            self.analyzePage.cboChatAnalyzeRange.currentData() or "1y"
+        )
         self.config_data["whitelist"] = [
             self.whitelistPage.listWl.item(i).text()
             for i in range(self.whitelistPage.listWl.count())
@@ -1288,155 +1467,789 @@ class WeChatBotGUI(FramelessMainWindow):
 
         if self.save_config():
             self.refresh_kb_list()
+            self._log_operation(
+                "保存配置",
+                f"模型={self.config_data.get('openai_api', {}).get('model', '')} | "
+                f"默认我的档案={self.config_data.get('default_persona', '默认')} | "
+                f"白名单模式={self.config_data.get('whitelist_mode')} | "
+                f"图片视觉={self.config_data.get('enable_image_vision')}",
+            )
             if show_msg:
                 self._toast_success(
                     "保存成功", "配置已成功写入，后台 AI 守护进程将自动应用最新设置。"
                 )
 
     # ------------------------------------------------------------------
-    # Prompt & friend personas handlers
+    # Chat Prompt 档案管理：我的档案 / 联系人档案（知识库受管文档）
     # ------------------------------------------------------------------
-    def on_prompt_text_change(self):
-        cur_text = self.promptPage.txtPrompt.toPlainText().strip()
-        self.promptPage.lblPromptChars.setText(f"{len(cur_text)} 字")
-        cur_preset = self.promptPage.cboPresets.currentText()
-        if cur_preset == CUSTOM_PRESET_KEY:
-            self.config_data["custom_prompt"] = cur_text
-        elif cur_preset in DEFAULT_PROMPTS and cur_text != DEFAULT_PROMPTS[cur_preset].strip():
-            self.config_data["custom_prompt"] = cur_text
-            self.promptPage.cboPresets.blockSignals(True)
-            idx = self.promptPage.cboPresets.findText(CUSTOM_PRESET_KEY)
-            if idx >= 0:
-                self.promptPage.cboPresets.setCurrentIndex(idx)
-            self.promptPage.cboPresets.blockSignals(False)
+    def _kb_manager(self):
+        if kb_engine is None:
+            return None
+        try:
+            return kb_engine.get_manager()
+        except Exception:
+            return None
 
-    def on_preset_change(self, name: str):
-        cur_text = self.promptPage.txtPrompt.toPlainText().strip()
-        if cur_text and cur_text not in DEFAULT_PROMPTS.values():
-            self.config_data["custom_prompt"] = cur_text
+    def _summary_text(self, text: str, limit: int = 140) -> str:
+        s = " ".join((text or "").split())
+        return s if len(s) <= limit else s[: limit - 1] + "…"
 
-        if name == "✏️ 自由定制":
-            custom_text = (self.config_data.get("custom_prompt") or "").strip()
-            if not custom_text:
-                custom_text = (
-                    cur_text
-                    if (cur_text and cur_text not in DEFAULT_PROMPTS.values())
-                    else DEFAULT_PROMPTS["✏️ 自由定制"]
+    def _migrate_legacy_profiles_to_kb(self):
+        mgr = self._kb_manager()
+        if mgr is None:
+            return
+        cfg = self.config_data
+        changed = False
+        try:
+            self_profiles = mgr.list_self_profiles()
+        except Exception as e:
+            self._log_operation("读取我的档案失败", str(e))
+            return
+        if not self_profiles:
+            prompt = (cfg.get("system_prompt") or DEFAULT_PROMPTS[DEFAULT_PRESET_KEY]).strip()
+            default_name = str(cfg.get("default_persona") or "默认").strip() or "默认"
+            try:
+                mgr.upsert_self_profile(
+                    default_name, {"prompt": prompt, "basic_info": "", "cautions": ""}
                 )
-            self.promptPage.txtPrompt.blockSignals(True)
-            self.promptPage.txtPrompt.setPlainText(custom_text)
-            self.promptPage.txtPrompt.blockSignals(False)
-            self.config_data["custom_prompt"] = custom_text
-            self.promptPage.lblPromptChars.setText(f"{len(custom_text)} 字")
-        elif name in DEFAULT_PROMPTS:
-            val = DEFAULT_PROMPTS[name]
-            self.promptPage.txtPrompt.blockSignals(True)
-            self.promptPage.txtPrompt.setPlainText(val)
-            self.promptPage.txtPrompt.blockSignals(False)
-            self.promptPage.lblPromptChars.setText(f"{len(val)} 字")
+                self_profiles = {default_name: {"prompt": prompt, "basic_info": "", "cautions": ""}}
+                changed = True
+            except Exception as e:
+                self._log_operation("初始化我的档案失败", str(e))
+        default_name = str(cfg.get("default_persona") or "默认").strip() or "默认"
+        if self_profiles and default_name not in self_profiles:
+            default_name = next(iter(self_profiles.keys()))
+            cfg["default_persona"] = default_name
+            changed = True
+        if str(cfg.get("default_persona") or "").strip() != default_name:
+            cfg["default_persona"] = default_name
+            changed = True
+        if default_name in self_profiles:
+            prompt = str(self_profiles[default_name].get("prompt") or "").strip()
+            if prompt and cfg.get("system_prompt") != prompt:
+                cfg["system_prompt"] = prompt
+                changed = True
+
+        legacy_p = cfg.get("friend_personas") if isinstance(cfg.get("friend_personas"), dict) else {}
+        legacy_s = {}
+        if skills_engine is not None:
+            try:
+                legacy_s = skills_engine.sanitize_friend_skills(cfg.get("friend_skills"))
+            except Exception:
+                legacy_s = {}
+        try:
+            existing_contacts = mgr.list_contact_profiles()
+        except Exception as e:
+            self._log_operation("读取联系人档案失败", str(e))
+            existing_contacts = {}
+        for key in list(dict.fromkeys(list(legacy_p.keys()) + list(legacy_s.keys()))):
+            contact = str(key or "").strip()
+            if not contact or contact in existing_contacts:
+                continue
+            profile = {
+                "my_persona": "",
+                "persona": str(legacy_p.get(key) or "").strip(),
+                "basic_info": "",
+                "cautions": "",
+                "events": [],
+                "skills": list(legacy_s.get(key) or []),
+            }
+            if profile["persona"] or profile["skills"]:
+                try:
+                    mgr.upsert_contact_profile(contact, profile)
+                except Exception as e:
+                    self._log_operation("迁移联系人档案失败", f"联系人={contact} | {e}")
+        old_analyze_prefix = "你是微信聊天风格分析师"
+        for p_key, p_default in (
+            ("chat_analyze_prompt", DEFAULT_CHAT_ANALYZE_PROMPT),
+            ("chat_analyze_chunk_prompt", DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT),
+            ("chat_analyze_merge_prompt", DEFAULT_CHAT_ANALYZE_MERGE_PROMPT),
+        ):
+            if str(cfg.get(p_key) or "").strip().startswith(old_analyze_prefix):
+                cfg[p_key] = p_default
+                changed = True
+        for legacy_key in ("friend_personas", "friend_skills", "prompt_preset", "custom_prompt"):
+            if legacy_key in cfg:
+                cfg.pop(legacy_key, None)
+                changed = True
+        if changed:
+            try:
+                self.save_config()
+            except Exception:
+                pass
 
     def _sync_personas_table_heights(self):
-        tbl = self.promptPage.tblPersonas
-        if tbl.columnWidth(1) >= 200:
-            tbl.resizeRowsToContents()
-            for r in range(tbl.rowCount()):
-                tbl.setRowHeight(r, max(40, tbl.rowHeight(r) + 10))
-        else:
-            for r in range(tbl.rowCount()):
-                tbl.setRowHeight(r, 48)
-        header_h = tbl.horizontalHeader().height() or 36
-        rows_h = sum(tbl.rowHeight(r) for r in range(tbl.rowCount()))
-        tbl.setMinimumHeight(max(255, min(420, header_h + rows_h + 16)))
+        specs = (
+            (self.promptPage.tblMyProfiles, 150, 340),
+            (self.promptPage.tblContactProfiles, 200, 480),
+        )
+        for tbl, min_h, max_h in specs:
+            last_col = max(0, tbl.columnCount() - 1)
+            if tbl.columnWidth(last_col) >= 160:
+                tbl.resizeRowsToContents()
+                for r in range(tbl.rowCount()):
+                    tbl.setRowHeight(r, max(38, tbl.rowHeight(r) + 8))
+            else:
+                for r in range(tbl.rowCount()):
+                    tbl.setRowHeight(r, 44)
+            header_h = tbl.horizontalHeader().height() or 36
+            rows_h = sum(tbl.rowHeight(r) for r in range(tbl.rowCount()))
+            tbl.setMinimumHeight(max(min_h, min(max_h, header_h + rows_h + 16)))
 
-    def refresh_friend_personas_table(self):
-        fp = self.config_data.get("friend_personas")
-        if not isinstance(fp, dict):
-            fp = {}
-        tbl = self.promptPage.tblPersonas
-        tbl.setRowCount(len(fp))
-        for row, (friend, desc) in enumerate(fp.items()):
-            tbl.setItem(row, 0, QTableWidgetItem(str(friend)))
-            tbl.setItem(row, 1, QTableWidgetItem(str(desc)))
+    def refresh_my_profiles_table(self):
+        mgr = self._kb_manager()
+        profiles = {}
+        if mgr is not None:
+            try:
+                profiles = mgr.list_self_profiles()
+            except Exception as e:
+                self._log_operation("读取我的档案失败", str(e))
+        self._self_profiles_cache = profiles
+        default_name = str(self.config_data.get("default_persona") or "默认").strip() or "默认"
+        tbl = self.promptPage.tblMyProfiles
+        tbl.setRowCount(len(profiles))
+        for row, (name, prof) in enumerate(profiles.items()):
+            summary_src = str(prof.get("prompt") or "")
+            extra = "；".join(
+                x for x in (str(prof.get("basic_info") or "").strip(), str(prof.get("cautions") or "").strip()) if x
+            )
+            if extra:
+                summary_src = f"{summary_src}｜{extra}"
+            tbl.setItem(row, 0, QTableWidgetItem(str(name)))
+            tbl.setItem(row, 1, QTableWidgetItem("✅ 默认" if name == default_name else ""))
+            tbl.setItem(row, 2, QTableWidgetItem(self._summary_text(summary_src)))
         self._sync_personas_table_heights()
 
-    def add_friend_persona(self):
-        wl = list(self.config_data.get("whitelist") or [])
-        dlg = PersonaEditDialog(
-            whitelist_candidates=wl,
-            persona_templates=PERSONA_QUICK_TEMPLATES,
-            parent=self,
-        )
-        try:
-            if dlg.exec():
-                friend, desc = dlg.get_persona_data()
-                fp = self.config_data.get("friend_personas")
-                old_fp = dict(fp) if isinstance(fp, dict) else {}
-                if friend in old_fp:
-                    if not self._confirm_action(
-                        "覆盖确认",
-                        f"好友【{friend}】已存在专属人设，确定要覆盖原有人设吗？",
-                    ):
-                        return
-                new_fp = dict(old_fp)
-                new_fp[friend] = desc
-                self.config_data["friend_personas"] = new_fp
-                if self.save_config():
-                    self.refresh_friend_personas_table()
-                    self._toast_success("已添加专属人设", f"已为【{friend}】设置专属风格。")
-                else:
-                    self.config_data["friend_personas"] = old_fp
-        finally:
-            dlg.deleteLater()
-
-    def edit_friend_persona(self):
-        tbl = self.promptPage.tblPersonas
-        row = tbl.currentRow()
-        if row < 0:
-            self._toast_info("提示", "请先在表格中选中一位好友人设。")
-            return
-        friend = tbl.item(row, 0).text()
-        desc = tbl.item(row, 1).text()
-        dlg = PersonaEditDialog(
-            friend_name=friend,
-            persona_desc=desc,
-            edit_mode=True,
-            persona_templates=PERSONA_QUICK_TEMPLATES,
-            parent=self,
-        )
-        try:
-            if dlg.exec():
-                _, new_desc = dlg.get_persona_data()
-                fp = self.config_data.get("friend_personas")
-                old_fp = dict(fp) if isinstance(fp, dict) else {}
-                new_fp = dict(old_fp)
-                new_fp[friend] = new_desc
-                self.config_data["friend_personas"] = new_fp
-                if self.save_config():
-                    self.refresh_friend_personas_table()
-                    self._toast_success("已更新人设", f"【{friend}】专属人设已更新。")
-                else:
-                    self.config_data["friend_personas"] = old_fp
-        finally:
-            dlg.deleteLater()
-
-    def delete_friend_persona(self):
-        tbl = self.promptPage.tblPersonas
-        row = tbl.currentRow()
-        if row < 0:
-            self._toast_info("提示", "请先在表格中选中要删除的好友人设。")
-            return
-        friend = tbl.item(row, 0).text()
-        if not self._confirm_action("确认删除", f"确定要删除好友【{friend}】的专属人设吗？"):
-            return
-        fp = self.config_data.get("friend_personas")
-        if isinstance(fp, dict) and friend in fp:
-            old_fp = dict(fp)
-            del fp[friend]
-            if self.save_config():
-                self.refresh_friend_personas_table()
-                self._toast_info("已删除", f"已移除【{friend}】的专属人设。")
+    def refresh_contact_profiles_table(self):
+        mgr = self._kb_manager()
+        profiles = {}
+        if mgr is not None:
+            try:
+                profiles = mgr.list_contact_profiles()
+            except Exception as e:
+                self._log_operation("读取联系人档案失败", str(e))
+        self._contact_profiles_cache = profiles
+        default_name = str(self.config_data.get("default_persona") or "默认").strip() or "默认"
+        tbl = self.promptPage.tblContactProfiles
+        tbl.setRowCount(len(profiles))
+        for row, (contact, prof) in enumerate(profiles.items()):
+            my_persona = str(prof.get("my_persona") or "").strip()
+            events = prof.get("events") or []
+            if events:
+                latest = events[-1]
+                ev_txt = f"{len(events)} 条（最新：[{latest.get('time', '未注明')}] {latest.get('event', '')}）"
             else:
-                self.config_data["friend_personas"] = old_fp
+                ev_txt = "0 条"
+            tbl.setItem(row, 0, QTableWidgetItem(str(contact)))
+            tbl.setItem(row, 1, QTableWidgetItem(my_persona or f"跟随默认（{default_name}）"))
+            tbl.setItem(row, 2, QTableWidgetItem(", ".join(prof.get("skills") or [])))
+            tbl.setItem(row, 3, QTableWidgetItem(self._summary_text(ev_txt, 80)))
+            tbl.setItem(row, 4, QTableWidgetItem(self._summary_text(str(prof.get("cautions") or ""), 100)))
+        self._sync_personas_table_heights()
+
+    def add_my_profile(self):
+        mgr = self._kb_manager()
+        if mgr is None:
+            self._alert_error("错误", "知识库核心模块未加载，无法保存我的档案。")
+            return
+        dlg = MyPersonaEditDialog(
+            persona_templates=DEFAULT_PROMPTS,
+            parent=self,
+        )
+        try:
+            if dlg.exec():
+                name, profile = dlg.get_profile_data()
+                existing = mgr.list_self_profiles()
+                if any(k.strip().lower() == name.lower() for k in existing):
+                    if not self._confirm_action("覆盖确认", f"我的档案【{name}】已存在，确定覆盖吗？"):
+                        return
+                mgr.upsert_self_profile(name, profile)
+                if len(existing) == 0:
+                    self.config_data["default_persona"] = name
+                    self.config_data["system_prompt"] = profile["prompt"]
+                    self.save_config()
+                self.refresh_my_profiles_table()
+                self.refresh_contact_profiles_table()
+                self.refresh_kb_list()
+                self._log_operation("新增我的档案", f"档案={name}")
+                self._toast_success("已保存并归档到知识库", f"我的档案【{name}】已写入知识库。")
+        except Exception as e:
+            self._log_operation("新增我的档案失败", str(e))
+            self._alert_error("保存失败", str(e))
+        finally:
+            dlg.deleteLater()
+
+    def edit_my_profile(self, *args):
+        mgr = self._kb_manager()
+        if mgr is None:
+            self._alert_error("错误", "知识库核心模块未加载，无法编辑我的档案。")
+            return
+        tbl = self.promptPage.tblMyProfiles
+        row = tbl.currentRow()
+        if row < 0:
+            self._toast_info("提示", "请先在表格中选中一份我的档案。")
+            return
+        name = tbl.item(row, 0).text()
+        profile = getattr(self, "_self_profiles_cache", {}).get(name) or mgr.get_self_profile(name) or {}
+        dlg = MyPersonaEditDialog(
+            name=name,
+            profile=profile,
+            edit_mode=True,
+            persona_templates=DEFAULT_PROMPTS,
+            parent=self,
+        )
+        try:
+            if dlg.exec():
+                _, new_profile = dlg.get_profile_data()
+                mgr.upsert_self_profile(name, new_profile)
+                if name == str(self.config_data.get("default_persona") or "默认").strip():
+                    self.config_data["system_prompt"] = new_profile["prompt"]
+                    self.save_config()
+                self.refresh_my_profiles_table()
+                self.refresh_contact_profiles_table()
+                self.refresh_kb_list()
+                self._log_operation("编辑我的档案", f"档案={name}")
+                self._toast_success("已更新我的档案", f"【{name}】已同步更新到知识库。")
+        except Exception as e:
+            self._log_operation("编辑我的档案失败", str(e))
+            self._alert_error("保存失败", str(e))
+        finally:
+            dlg.deleteLater()
+
+    def delete_my_profile(self, *args):
+        mgr = self._kb_manager()
+        if mgr is None:
+            return
+        tbl = self.promptPage.tblMyProfiles
+        row = tbl.currentRow()
+        if row < 0:
+            self._toast_info("提示", "请先在表格中选中要删除的我的档案。")
+            return
+        name = tbl.item(row, 0).text()
+        default_name = str(self.config_data.get("default_persona") or "默认").strip() or "默认"
+        if name == default_name:
+            self._toast_warning("无法删除", "默认我的档案不能删除，请先把其他档案设为默认。")
+            return
+        contacts = getattr(self, "_contact_profiles_cache", {})
+        bound = [c for c, prof in contacts.items() if str(prof.get("my_persona") or "").strip() == name]
+        msg = f"确定要删除我的档案【{name}】吗？"
+        if bound:
+            msg += f"\n以下联系人将回落默认档案：{', '.join(bound)}"
+        if not self._confirm_action("确认删除", msg):
+            return
+        try:
+            for contact in bound:
+                prof = dict(contacts[contact])
+                prof["my_persona"] = ""
+                mgr.upsert_contact_profile(contact, prof)
+            mgr.delete_self_profile(name)
+            self.refresh_my_profiles_table()
+            self.refresh_contact_profiles_table()
+            self.refresh_kb_list()
+            self._log_operation("删除我的档案", f"档案={name}")
+            self._toast_info("已删除", f"我的档案【{name}】已从知识库移除。")
+        except Exception as e:
+            self._log_operation("删除我的档案失败", str(e))
+            self._alert_error("删除失败", str(e))
+
+    def set_default_my_profile(self, *args):
+        mgr = self._kb_manager()
+        tbl = self.promptPage.tblMyProfiles
+        row = tbl.currentRow()
+        if row < 0:
+            self._toast_info("提示", "请先在表格中选中要设为默认的我的档案。")
+            return
+        name = tbl.item(row, 0).text()
+        profile = (getattr(self, "_self_profiles_cache", {}) or {}).get(name) or (
+            mgr.get_self_profile(name) if mgr is not None else None
+        ) or {}
+        self.config_data["default_persona"] = name
+        self.config_data["system_prompt"] = str(profile.get("prompt") or "").strip()
+        if self.save_config():
+            self.refresh_my_profiles_table()
+            self.refresh_contact_profiles_table()
+            self._log_operation("切换默认我的档案", name)
+            self._toast_success("已设为默认", f"默认我的档案已切换为【{name}】，未绑定联系人的聊天将使用该档案。")
+
+    def add_contact_profile(self):
+        mgr = self._kb_manager()
+        if mgr is None:
+            self._alert_error("错误", "知识库核心模块未加载，无法保存联系人档案。")
+            return
+        self_profiles = mgr.list_self_profiles()
+        default_name = str(self.config_data.get("default_persona") or "默认").strip() or "默认"
+        dlg = ContactProfileDialog(
+            whitelist_candidates=list(self.config_data.get("whitelist") or []),
+            available_skills=self._available_local_skills(),
+            self_profile_names=list(self_profiles.keys()),
+            default_persona=default_name,
+            persona_templates=PERSONA_QUICK_TEMPLATES,
+            parent=self,
+        )
+        try:
+            if dlg.exec():
+                contact, profile = dlg.get_contact_data()
+                existing = mgr.list_contact_profiles()
+                if any(k.strip().lower() == contact.lower() for k in existing):
+                    if not self._confirm_action("覆盖确认", f"联系人【{contact}】已存在档案，确定覆盖吗？"):
+                        return
+                mgr.upsert_contact_profile(contact, profile)
+                self.refresh_contact_profiles_table()
+                self.refresh_my_profiles_table()
+                self.refresh_kb_list()
+                self._log_operation("新增联系人档案", f"联系人={contact} | 事件={len(profile.get('events') or [])}条")
+                self._toast_success("已保存并归档到知识库", f"联系人档案【{contact}】已写入知识库。")
+        except Exception as e:
+            self._log_operation("新增联系人档案失败", str(e))
+            self._alert_error("保存失败", str(e))
+        finally:
+            dlg.deleteLater()
+
+    def edit_contact_profile(self, *args):
+        mgr = self._kb_manager()
+        if mgr is None:
+            self._alert_error("错误", "知识库核心模块未加载，无法编辑联系人档案。")
+            return
+        tbl = self.promptPage.tblContactProfiles
+        row = tbl.currentRow()
+        if row < 0:
+            self._toast_info("提示", "请先在表格中选中一位联系人/群聊档案。")
+            return
+        contact = tbl.item(row, 0).text()
+        profile = getattr(self, "_contact_profiles_cache", {}).get(contact) or mgr.get_contact_profile(contact)
+        if not profile:
+            self._toast_warning("提示", "未读取到该联系人档案，请刷新后重试。")
+            self.refresh_contact_profiles_table()
+            return
+        self_profiles = mgr.list_self_profiles()
+        default_name = str(self.config_data.get("default_persona") or "默认").strip() or "默认"
+        dlg = ContactProfileDialog(
+            contact=contact,
+            profile=profile,
+            edit_mode=True,
+            available_skills=self._available_local_skills(),
+            self_profile_names=list(self_profiles.keys()),
+            default_persona=default_name,
+            persona_templates=PERSONA_QUICK_TEMPLATES,
+            heading="编辑联系人档案（人工微调）",
+            parent=self,
+        )
+        try:
+            if dlg.exec():
+                _, new_profile = dlg.get_contact_data()
+                mgr.upsert_contact_profile(contact, new_profile)
+                self.refresh_contact_profiles_table()
+                self.refresh_my_profiles_table()
+                self.refresh_kb_list()
+                self._log_operation("编辑联系人档案", f"联系人={contact} | 事件={len(new_profile.get('events') or [])}条")
+                self._toast_success("已更新联系人档案", f"【{contact}】档案已同步更新到知识库。")
+        except Exception as e:
+            self._log_operation("编辑联系人档案失败", str(e))
+            self._alert_error("保存失败", str(e))
+        finally:
+            dlg.deleteLater()
+
+    def delete_contact_profile(self, *args):
+        mgr = self._kb_manager()
+        if mgr is None:
+            return
+        tbl = self.promptPage.tblContactProfiles
+        row = tbl.currentRow()
+        if row < 0:
+            self._toast_info("提示", "请先在表格中选中要删除的联系人档案。")
+            return
+        contact = tbl.item(row, 0).text()
+        if not self._confirm_action("确认删除", f"确定要删除【{contact}】的联系人档案吗？\n会同步删除知识库中的「联系人档案-{contact}」。"):
+            return
+        try:
+            mgr.delete_contact_profile(contact)
+            self.refresh_contact_profiles_table()
+            self.refresh_my_profiles_table()
+            self.refresh_kb_list()
+            self._log_operation("删除联系人档案", f"联系人={contact}")
+            self._toast_info("已删除", f"已移除【{contact}】的联系人档案。")
+        except Exception as e:
+            self._log_operation("删除联系人档案失败", str(e))
+            self._alert_error("删除失败", str(e))
+
+    def _available_local_skills(self) -> list[str]:
+        if skills_engine is None:
+            return []
+        try:
+            return skills_engine.list_builtin_skills()
+        except Exception:
+            return []
+
+    # ------------------------------------------------------------------
+    # AI chat log analysis -> knowledge base contact profile
+    # ------------------------------------------------------------------
+    def _refresh_chat_analyze_friends(self):
+        cbo = self.analyzePage.cboChatAnalyzeFriend
+        cur = cbo.currentText()
+        cbo.blockSignals(True)
+        cbo.clear()
+        cbo.addItem("（从白名单快选）")
+        seen = set()
+        for w in self.config_data.get("whitelist") or []:
+            name = str(w or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                cbo.addItem(name)
+        cbo.blockSignals(False)
+        if cur:
+            idx = cbo.findText(cur)
+            if idx > 0:
+                cbo.setCurrentIndex(idx)
+
+    def _on_chat_analyze_friend_picked(self, idx: int):
+        cbo = self.analyzePage.cboChatAnalyzeFriend
+        if idx <= 0:
+            return
+        self.analyzePage.entChatAnalyzeFriend.setText(cbo.currentText().strip())
+        cbo.blockSignals(True)
+        cbo.setCurrentIndex(0)
+        cbo.blockSignals(False)
+
+    def reset_chat_analyze_prompt(self):
+        self.analyzePage.txtChatAnalyzePrompt.setPlainText(DEFAULT_CHAT_ANALYZE_PROMPT)
+        self._log_operation("恢复默认聊天记录解析提示词")
+
+    def run_chat_analyze(self):
+        if self._chat_analyze_busy:
+            return
+        friend = self.analyzePage.entChatAnalyzeFriend.text().strip()
+        if not friend:
+            self._log_operation("聊天记录解析被拦截", "未填写好友备注名")
+            self._toast_warning("提示", "请先填写要解析的好友备注名！")
+            return
+        if kb_engine is None:
+            self._log_operation("聊天记录解析失败", "知识库核心模块未加载")
+            self._alert_error("错误", "知识库核心模块 knowledge_base.py 未加载！")
+            return
+        self.save_ui_to_config(show_msg=False)
+        oa = self.config_data.get("openai_api") or {}
+        api_key = (oa.get("api_key") or "").strip()
+        api_base = (
+            oa.get("api_base") or "https://api.xiaomimimo.com/v1"
+        ).strip().rstrip("/")
+        model = oa.get("model") or "mimo-v2.6-flash"
+        temperature = _safe_float(oa.get("temperature", 0.7), 0.7, 0.0, 2.0)
+        if not api_key:
+            self._log_operation("聊天记录解析被拦截", "未配置 API Key")
+            self._alert_error("提示", "请先在【AI 引擎】中配置有效的 API Key！")
+            return
+        range_key_raw = self.analyzePage.cboChatAnalyzeRange.currentData() or "1y"
+        range_key = (
+            db_engine.normalize_chat_analyze_range(range_key_raw)
+            if db_engine is not None
+            else str(range_key_raw)
+        )
+        range_label = (
+            db_engine.CHAT_ANALYZE_RANGE_LABELS.get(range_key, range_key)
+            if db_engine is not None
+            else range_key
+        )
+        chunk_chars = _safe_int(
+            self.config_data.get("chat_analyze_chunk_chars", 12000), 12000, 2000, 60000
+        )
+        max_chunks = _safe_int(
+            self.config_data.get("chat_analyze_max_chunks", 40), 40, 1, 200
+        )
+        max_messages = _safe_int(
+            self.config_data.get("chat_analyze_max_messages", 50000), 50000, 100, 200000
+        )
+        chunk_prompt_tpl = (
+            str(self.config_data.get("chat_analyze_chunk_prompt") or "").strip()
+            or DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT
+        )
+        merge_prompt_tpl = (
+            str(self.config_data.get("chat_analyze_merge_prompt") or "").strip()
+            or DEFAULT_CHAT_ANALYZE_MERGE_PROMPT
+        )
+        cfg_snapshot = {
+            "wechat_data_dir": self.config_data.get("wechat_data_dir", ""),
+            "wechat_account": self.config_data.get("wechat_account", ""),
+        }
+
+        try:
+            existing_profile = kb_engine.get_manager().get_contact_profile(friend) or {}
+        except Exception:
+            existing_profile = {}
+        existing_ai_view = {
+            k: existing_profile.get(k, [] if k == "events" else "")
+            for k in ("persona", "basic_info", "cautions", "events")
+        }
+        existing_profile_json = json.dumps(existing_ai_view, ensure_ascii=False, indent=2)
+        has_existing_profile = bool(
+            existing_ai_view.get("persona")
+            or existing_ai_view.get("basic_info")
+            or existing_ai_view.get("cautions")
+            or existing_ai_view.get("events")
+        )
+
+        self._log_operation(
+            "开始解析聊天记录",
+            f"好友/群聊={friend} | 时间范围={range_label} | 模型={model} | "
+            f"分段上限={chunk_chars}字/段 | 最大分段={max_chunks} | 最大消息数={max_messages}",
+        )
+        self._chat_analyze_busy = True
+        self.analyzePage.btnChatAnalyzeRun.setEnabled(False)
+        self.analyzePage.btnChatAnalyzeRun.setText("正在解析聊天记录...")
+        self.analyzePage.lblChatAnalyzeStatus.setText(
+            f"📖 正在读取【{friend}】{range_label}的聊天记录并交由 AI 分析，请稍候..."
+        )
+        url = (
+            api_base
+            if api_base.endswith("/chat/completions")
+            else f"{api_base}/chat/completions"
+        )
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        prompt_tpl = (
+            self.analyzePage.txtChatAnalyzePrompt.toPlainText().strip()
+            or DEFAULT_CHAT_ANALYZE_PROMPT
+        )
+        existing_block = (
+            f"现有联系人档案（含用户手工微调，请完整保留并合并补全）：\n{existing_profile_json}\n"
+            if has_existing_profile
+            else "现有联系人档案：暂无\n"
+        )
+
+        def _worker():
+            try:
+                import wechat_db_engine as db_engine_local
+
+                try:
+                    db = db_engine_local.open_wechat_db(cfg_snapshot)
+                except Exception as db_err:
+                    raise RuntimeError(
+                        f"打开微信数据库失败，请确认 PC 微信已登录并解锁：{db_err}"
+                    )
+                target = db_engine_local.resolve_contact_target(db, friend)
+                lines, stats = db_engine_local.collect_chat_lines_by_range(
+                    db,
+                    target,
+                    range_key=range_key,
+                    max_messages=max_messages,
+                )
+                if not lines:
+                    raise ValueError(
+                        f"未读取到【{friend}】在{range_label}内的聊天记录，"
+                        "可能尚未同步到本地数据库或该时间段无消息。"
+                    )
+                transcript = "\n".join(lines)
+                since_str = time.strftime("%Y-%m-%d", time.localtime(stats["since_ts"]))
+                until_str = time.strftime("%Y-%m-%d", time.localtime(stats["until_ts"]))
+                self._log_operation(
+                    "聊天记录解析·数据库读取完成",
+                    f"好友/群聊={friend} | 范围={range_label}({since_str}~{until_str}) | "
+                    f"目标={target.username} | 有效消息={len(lines)}条 | "
+                    f"转录={len(transcript)}字 | 分页={stats.get('pages_read', 0)} | "
+                    f"触达消息上限={stats.get('truncated_by_max', False)}",
+                )
+                sys_prompt = prompt_tpl.replace("{friend}", friend)
+
+                def _call_ai(sys_text, user_text, timeout=60):
+                    payload = {
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": sys_text},
+                            {"role": "user", "content": user_text},
+                        ],
+                        "temperature": temperature,
+                    }
+                    res = requests.post(
+                        url, headers=headers, json=payload, timeout=timeout
+                    )
+                    if res.status_code != 200:
+                        raise RuntimeError(
+                            f"API 请求失败 (HTTP {res.status_code}): {res.text[:160]}"
+                        )
+                    raw = res.json()["choices"][0]["message"]["content"] or ""
+                    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE)
+                    raw = re.sub(r"<think>.*$", "", raw, flags=re.DOTALL | re.IGNORECASE)
+                    raw = "\n".join(
+                        re.sub(r"^\s{0,3}#{1,6}\s+", "", ln) for ln in raw.splitlines()
+                    ).strip()
+                    if not raw:
+                        raise ValueError("AI 未返回有效分析内容，请重试。")
+                    return raw
+                if len(transcript) <= 20000:
+                    self._log_operation(
+                        "聊天记录解析·调用AI",
+                        f"好友/群聊={friend} | 模式=整段直出 | 转录={len(transcript)}字 | 模型={model}",
+                    )
+                    final_output = _call_ai(
+                        sys_prompt,
+                        f"好友备注名：{friend}\n{existing_block}聊天记录如下：\n<<<\n{transcript}\n>>>",
+                    )
+                else:
+                    final_output = ""
+                    chunks = []
+                    cur_lines = []
+                    cur_len = 0
+                    for line in lines:
+                        add = len(line) + 1
+                        if cur_lines and cur_len + add > chunk_chars:
+                            chunks.append("\n".join(cur_lines))
+                            cur_lines = []
+                            cur_len = 0
+                        cur_lines.append(line)
+                        cur_len += add
+                    if cur_lines:
+                        chunks.append("\n".join(cur_lines))
+
+                    chunks_truncated = False
+                    if len(chunks) > max_chunks:
+                        chunks = chunks[-max_chunks:]
+                        chunks_truncated = True
+                    total_chunks = len(chunks)
+                    self._log_operation(
+                        "聊天记录解析·分段分析开始",
+                        f"好友/群聊={friend} | 转录={len(transcript)}字 | "
+                        f"分段={total_chunks}批 | 每段上限={chunk_chars}字"
+                        + (" | 超出最大分段数已保留最近部分" if chunks_truncated else ""),
+                    )
+                    summaries = []
+                    for idx_num, chunk in enumerate(chunks, 1):
+                        progress_text = (
+                            f"📖 正在分段解析【{friend}】({range_label}) "
+                            f"第 {idx_num}/{total_chunks} 批..."
+                        )
+                        if self.is_monitoring:
+                            try:
+                                self._signals.chatAnalyzeProgress.emit(progress_text)
+                            except RuntimeError:
+                                pass
+                        self._log_operation(
+                            "聊天记录解析·分段分析",
+                            f"好友/群聊={friend} | 第 {idx_num}/{total_chunks} 批 | 字数={len(chunk)}",
+                        )
+                        chunk_sys = (
+                            chunk_prompt_tpl.replace("{friend}", friend)
+                            .replace("{index}", str(idx_num))
+                            .replace("{total}", str(total_chunks))
+                        )
+                        chunk_user = (
+                            f"好友备注名：{friend}\n"
+                            f"第 {idx_num}/{total_chunks} 段聊天记录如下：\n<<<\n{chunk}\n>>>"
+                        )
+                        summaries.append(_call_ai(chunk_sys, chunk_user))
+
+                    combined_summary = "\n\n".join(
+                        f"【第{i}段摘要】\n{s}" for i, s in enumerate(summaries, 1)
+                    )
+                    if len(combined_summary) > 18000:
+                        blocks = []
+                        cur_blocks = []
+                        cur_blocks_len = 0
+                        for i, summary_text in enumerate(summaries, 1):
+                            block = f"【第{i}段摘要】\n{summary_text}"
+                            if cur_blocks and cur_blocks_len + len(block) + 2 > 15000:
+                                blocks.append("\n\n".join(cur_blocks))
+                                cur_blocks = []
+                                cur_blocks_len = 0
+                            cur_blocks.append(block)
+                            cur_blocks_len += len(block) + 2
+                        if cur_blocks:
+                            blocks.append("\n\n".join(cur_blocks))
+                        merged_parts = []
+                        for b_idx, block in enumerate(blocks, 1):
+                            self._log_operation(
+                                "聊天记录解析·摘要合并",
+                                f"好友/群聊={friend} | 第 {b_idx}/{len(blocks)} 组 | 字数={len(block)}",
+                            )
+                            merge_sys = (
+                                merge_prompt_tpl.replace("{friend}", friend)
+                                .replace("{count}", str(total_chunks))
+                            )
+                            merge_user = (
+                                f"好友备注名：{friend}\n分段摘要如下：\n<<<\n{block}\n>>>"
+                            )
+                            merged_parts.append(_call_ai(merge_sys, merge_user))
+                        combined_summary = "\n\n".join(merged_parts)
+
+                    self._log_operation(
+                        "聊天记录解析·生成最终档案",
+                        f"好友/群聊={friend} | 分段摘要={len(combined_summary)}字 | 模型={model}",
+                    )
+                    final_user = (
+                        f"好友备注名：{friend}\n{existing_block}"
+                        f"以下是从{range_label}聊天记录中分段提炼的摘要"
+                        f"（共{total_chunks}段，按时间从旧到新）：\n<<<\n{combined_summary}\n>>>"
+                    )
+                    final_output = _call_ai(sys_prompt, final_user)
+
+                self._log_operation(
+                    "聊天记录解析·AI返回完成",
+                    f"好友/群聊={friend} | 分析结果={len(final_output)}字",
+                )
+                if self.is_monitoring:
+                    self._signals.chatAnalyzeFinished.emit("ok", friend, final_output)
+            except Exception as e:
+                self._log_operation(
+                    "聊天记录解析失败",
+                    f"好友/群聊={friend} | 错误={e}",
+                )
+                if self.is_monitoring:
+                    self._signals.chatAnalyzeFinished.emit("error", friend, str(e))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_chat_analyze_progress(self, text: str):
+        try:
+            self.analyzePage.lblChatAnalyzeStatus.setText(text)
+        except Exception:
+            pass
+
+    def _on_chat_analyze_finished(self, status: str, friend: str, payload: str):
+        self._chat_analyze_busy = False
+        self.analyzePage.btnChatAnalyzeRun.setEnabled(True)
+        self.analyzePage.btnChatAnalyzeRun.setText("AI 解析并更新档案")
+        if status != "ok":
+            self.analyzePage.lblChatAnalyzeStatus.setText(f"解析失败：{payload}")
+            self._alert_error("解析失败", payload)
+            return
+        if kb_engine is None:
+            msg = "知识库核心模块未加载，无法写入联系人档案。"
+            self.analyzePage.lblChatAnalyzeStatus.setText(f"解析失败：{msg}")
+            self._alert_error("解析失败", msg)
+            return
+        if chat_prompt_builder is None:
+            msg = "chat_prompt_builder 模块未加载，无法解析联系人档案。"
+            self.analyzePage.lblChatAnalyzeStatus.setText(f"解析失败：{msg}")
+            self._alert_error("解析失败", msg)
+            return
+        try:
+            ai_data = chat_prompt_builder.parse_profile_analysis(payload)
+            mgr = kb_engine.get_manager()
+            existing = mgr.get_contact_profile(friend) or {}
+            merged, added_events, updated = chat_prompt_builder.merge_profile_analysis(existing, ai_data)
+            doc = mgr.upsert_contact_profile(friend, merged)
+            self.refresh_contact_profiles_table()
+            self.refresh_my_profiles_table()
+            self.refresh_kb_list()
+            total_events = len(merged.get("events") or [])
+            summary = (
+                f"已自动完善【{friend}】联系人文档并写入知识库："
+                f"新增 {added_events} 条关键事件（共 {total_events} 条）"
+            )
+            self.analyzePage.lblChatAnalyzeStatus.setText(summary)
+            self._log_operation(
+                "聊天记录解析结果已写入知识库",
+                f"好友/群聊={friend} | 档案={doc.get('name', '')} | 新增事件={added_events} | "
+                f"总事件={total_events} | 更新={updated}",
+            )
+            self._toast_success("已自动完善联系人档案", summary)
+        except Exception as e:
+            self.analyzePage.lblChatAnalyzeStatus.setText(f"解析失败：{e}")
+            self._log_operation(
+                "聊天记录解析结果写入失败",
+                f"好友/群聊={friend} | 错误={e}",
+            )
+            self._alert_error("解析失败", str(e))
 
     # ------------------------------------------------------------------
     # Whitelist / Blacklist handlers
@@ -1452,6 +2265,10 @@ class WeChatBotGUI(FramelessMainWindow):
             self.whitelistPage.swWlMode.blockSignals(True)
             self.whitelistPage.swWlMode.setChecked(old_val)
             self.whitelistPage.swWlMode.blockSignals(False)
+        else:
+            self._log_operation(
+                "切换白名单模式", "开启" if new_val else "关闭"
+            )
 
     def add_whitelist(self):
         val = self.whitelistPage.entAddWl.text().strip()
@@ -1462,6 +2279,8 @@ class WeChatBotGUI(FramelessMainWindow):
             if self.save_config():
                 self.whitelistPage.listWl.addItem(val)
                 self.whitelistPage.entAddWl.clear()
+                self._refresh_chat_analyze_friends()
+                self._log_operation("新增白名单联系人", val)
             else:
                 self.config_data["whitelist"].remove(val)
         else:
@@ -1480,6 +2299,8 @@ class WeChatBotGUI(FramelessMainWindow):
             self.config_data["whitelist"].remove(val)
             if self.save_config():
                 self.whitelistPage.listWl.takeItem(row)
+                self._refresh_chat_analyze_friends()
+                self._log_operation("删除白名单联系人", val)
             else:
                 self.config_data["whitelist"] = old_wl
         else:
@@ -1494,6 +2315,7 @@ class WeChatBotGUI(FramelessMainWindow):
             if self.save_config():
                 self.whitelistPage.listBl.addItem(val)
                 self.whitelistPage.entAddBl.clear()
+                self._log_operation("新增黑名单联系人", val)
             else:
                 self.config_data["blacklist"].remove(val)
         else:
@@ -1512,6 +2334,7 @@ class WeChatBotGUI(FramelessMainWindow):
             self.config_data["blacklist"].remove(val)
             if self.save_config():
                 self.whitelistPage.listBl.takeItem(row)
+                self._log_operation("删除黑名单联系人", val)
             else:
                 self.config_data["blacklist"] = old_bl
         else:
@@ -1540,6 +2363,8 @@ class WeChatBotGUI(FramelessMainWindow):
             self.kbPage.swKbEnabled.blockSignals(True)
             self.kbPage.swKbEnabled.setChecked(old_val)
             self.kbPage.swKbEnabled.blockSignals(False)
+        else:
+            self._log_operation("切换知识库总开关", "启用" if new_val else "关闭")
 
     def _save_kb_params(self, show_msg: bool = False) -> bool:
         old_kb = (
@@ -1561,6 +2386,11 @@ class WeChatBotGUI(FramelessMainWindow):
         self.config_data["knowledge_base"] = new_kb
         if self.save_config():
             self.refresh_kb_list()
+            self._log_operation(
+                "保存知识库检索参数",
+                f"启用={new_kb.get('enabled')} | top_k={new_kb.get('top_k')} | "
+                f"max_context_chars={new_kb.get('max_context_chars')}",
+            )
             if show_msg:
                 self._toast_success("保存成功", "知识库检索参数已保存并热生效。")
             return True
@@ -1586,12 +2416,16 @@ class WeChatBotGUI(FramelessMainWindow):
         docs = mgr.list_documents()
         tbl.setRowCount(len(docs))
         for r, d in enumerate(docs):
-            st = "✅ 启用" if d["enabled"] else "⬜ 停用"
+            is_managed = bool(d.get("managed_kind"))
+            st = "📇 档案" if is_managed else ("✅ 启用" if d["enabled"] else "⬜ 停用")
             st_item = QTableWidgetItem(st)
             st_item.setTextAlignment(Qt.AlignCenter)
 
             name_item = QTableWidgetItem(str(d["name"]))
             name_item.setData(Qt.UserRole, d["id"])
+
+            friend_item = QTableWidgetItem(str(d.get("friend") or "通用"))
+            friend_item.setTextAlignment(Qt.AlignCenter)
 
             ext_item = QTableWidgetItem(str(d["ext"]))
             ext_item.setTextAlignment(Qt.AlignCenter)
@@ -1607,10 +2441,11 @@ class WeChatBotGUI(FramelessMainWindow):
 
             tbl.setItem(r, 0, st_item)
             tbl.setItem(r, 1, name_item)
-            tbl.setItem(r, 2, ext_item)
-            tbl.setItem(r, 3, chars_item)
-            tbl.setItem(r, 4, chunks_item)
-            tbl.setItem(r, 5, added_item)
+            tbl.setItem(r, 2, friend_item)
+            tbl.setItem(r, 3, ext_item)
+            tbl.setItem(r, 4, chars_item)
+            tbl.setItem(r, 5, chunks_item)
+            tbl.setItem(r, 6, added_item)
 
         kb_cfg = self.config_data.get("knowledge_base") or {}
         stats = mgr.get_stats(
@@ -1622,9 +2457,14 @@ class WeChatBotGUI(FramelessMainWindow):
             "bm25": "大文档BM25智能检索",
         }
         mode_txt = mode_map.get(stats["mode"], stats["mode"])
+        managed_note = (
+            f" | 受管档案: {stats.get('managed_docs', 0)} 份(自动注入)"
+            if stats.get("managed_docs")
+            else ""
+        )
         self.kbPage.lblKbStats.setText(
             f"已启用: {stats['enabled_docs']}/{stats['total_docs']} 份 | "
-            f"{stats['enabled_chars']} 字 | 模式: {mode_txt}"
+            f"{stats['enabled_chars']} 字 | 模式: {mode_txt}{managed_note}"
         )
         if stats["enabled_docs"] > 0:
             self.kbPage.lblKbStats.setTextColor("#107c41", "#34d399")
@@ -1645,6 +2485,7 @@ class WeChatBotGUI(FramelessMainWindow):
         )
         if not paths:
             return
+        self._log_operation("开始导入知识库文件", f"共选择 {len(paths)} 个文件")
         mgr = kb_engine.get_manager()
         ok_list, fail_list = [], []
         for p in paths:
@@ -1653,8 +2494,17 @@ class WeChatBotGUI(FramelessMainWindow):
                 ok_list.append(
                     f"{doc['name']} ({doc['char_count']} 字 / {doc['chunk_count']} 段)"
                 )
+                self._log_operation(
+                    "导入知识库文件成功",
+                    f"文件={os.path.basename(p)} | 文档={doc['name']} | "
+                    f"字数={doc['char_count']} | 段落={doc['chunk_count']}",
+                )
             except Exception as e:
                 fail_list.append(f"{os.path.basename(p)}: {e}")
+                self._log_operation(
+                    "导入知识库文件失败",
+                    f"文件={os.path.basename(p)} | 错误={e}",
+                )
 
         self.refresh_kb_list()
         if ok_list and not fail_list:
@@ -1683,12 +2533,19 @@ class WeChatBotGUI(FramelessMainWindow):
                 try:
                     doc = kb_engine.get_manager().add_text_note(title, body)
                     self.refresh_kb_list()
+                    self._log_operation(
+                        "新增知识库笔记",
+                        f"笔记={doc['name']} | 字数={doc.get('char_count', len(body))}",
+                    )
                     self._toast_success(
                         "保存成功",
                         f"已保存笔记【{doc['name']}】({doc['char_count']} 字)，AI 回复已自动生效！",
                     )
                 except Exception as e:
+                    self._log_operation("新增知识库笔记失败", f"标题={title} | 错误={e}")
                     self._alert_error("保存失败", str(e))
+            else:
+                self._log_operation("取消新增知识库笔记")
         finally:
             dlg.deleteLater()
 
@@ -1700,14 +2557,27 @@ class WeChatBotGUI(FramelessMainWindow):
             self._toast_info("提示", "请先在列表中选中一份文档。")
             return
         try:
-            kb_engine.get_manager().toggle_document(doc_id)
+            mgr = kb_engine.get_manager()
+            doc_before = mgr.get_document(doc_id) or {}
+            if mgr.is_managed_profile_doc(doc_before):
+                self._toast_warning(
+                    "受管档案",
+                    "我的档案/联系人档案由「聊天 Prompt」自动维护，请到该页编辑或删除。",
+                )
+                return
+            mgr.toggle_document(doc_id)
             self.refresh_kb_list()
             for r in range(self.kbPage.tblKb.rowCount()):
                 item = self.kbPage.tblKb.item(r, 1)
                 if item and item.data(Qt.UserRole) == doc_id:
                     self.kbPage.tblKb.selectRow(r)
                     break
+            self._log_operation(
+                "切换知识库文档启用状态",
+                f"文档={doc_before.get('name', doc_id)} | 切换前={'启用' if doc_before.get('enabled') else '停用'}",
+            )
         except Exception as e:
+            self._log_operation("切换知识库文档状态失败", f"文档ID={doc_id} | 错误={e}")
             self._alert_error("操作失败", f"切换文档启用状态失败: {e}")
 
     def kb_preview_selected(self):
@@ -1720,6 +2590,10 @@ class WeChatBotGUI(FramelessMainWindow):
         doc = kb_engine.get_manager().get_document(doc_id)
         if not doc:
             return
+        self._log_operation(
+            "预览知识库文档",
+            f"文档={doc.get('name')} | 段落={doc.get('chunk_count', 0)}",
+        )
         dlg = ChunkPreviewDialog(doc, self)
         try:
             dlg.exec()
@@ -1735,6 +2609,17 @@ class WeChatBotGUI(FramelessMainWindow):
             return
         row = self.kbPage.tblKb.currentRow()
         doc_name = self.kbPage.tblKb.item(row, 1).text()
+        try:
+            mgr = kb_engine.get_manager()
+            doc_before = mgr.get_document(doc_id) or {}
+            if mgr.is_managed_profile_doc(doc_before):
+                self._toast_warning(
+                    "受管档案",
+                    "我的档案/联系人档案由「聊天 Prompt」自动维护，请到该页编辑或删除。",
+                )
+                return
+        except Exception:
+            pass
         if not self._confirm_action(
             "确认删除",
             f"确定要从知识库中删除【{doc_name}】吗？\n（不会影响您电脑原位置的源文件）",
@@ -1743,8 +2628,10 @@ class WeChatBotGUI(FramelessMainWindow):
         try:
             kb_engine.get_manager().delete_document(doc_id)
             self.refresh_kb_list()
+            self._log_operation("删除知识库文档", f"文档={doc_name}")
             self._toast_info("已删除", f"知识库文档【{doc_name}】已移除。")
         except Exception as e:
+            self._log_operation("删除知识库文档失败", f"文档={doc_name} | 错误={e}")
             self._alert_error("删除失败", f"移除知识库文档失败: {e}")
 
     def kb_open_folder(self):
@@ -1752,6 +2639,7 @@ class WeChatBotGUI(FramelessMainWindow):
             return
         kb_dir = kb_engine.get_manager().kb_dir
         os.makedirs(kb_dir, exist_ok=True)
+        self._log_operation("打开知识库目录", kb_dir)
         try:
             os.startfile(kb_dir)
         except Exception as e:
@@ -1769,12 +2657,17 @@ class WeChatBotGUI(FramelessMainWindow):
         try:
             res = kb_engine.retrieve_for_query(q, kb_cfg)
         except Exception as e:
+            self._log_operation("知识库检索测试失败", f"问题={q} | 错误={e}")
             self._alert_error("检索失败", f"知识库检索异常: {e}")
             return
 
         mode = res.get("mode", "")
         ms = res.get("elapsed_ms", 0)
         hits = res.get("hits", [])
+        self._log_operation(
+            "知识库检索测试",
+            f"问题={q} | 模式={mode} | 命中={len(hits)}段 | 耗时={ms}ms",
+        )
         if mode == "disabled":
             out = "⚠️ 个人知识库总开关当前处于关闭状态。"
         elif mode == "empty":
@@ -1813,6 +2706,7 @@ class WeChatBotGUI(FramelessMainWindow):
         )
         if p:
             self.sandbox_img_path = p
+            self._log_operation("选择沙盒测试图片", os.path.basename(p))
             self.sandboxPage.lblTestImg.setText(f"✅ 已附带: {os.path.basename(p)}")
             self.sandboxPage.lblTestImg.setTextColor("#107c41", "#34d399")
             pix = QPixmap(p)
@@ -1827,6 +2721,8 @@ class WeChatBotGUI(FramelessMainWindow):
                 self.sandboxPage.lblImgThumb.hide()
 
     def clear_sandbox_image(self):
+        if self.sandbox_img_path:
+            self._log_operation("清除沙盒测试图片")
         self.sandbox_img_path = ""
         self.sandboxPage.lblTestImg.setText(
             "未附带图片（选择本地图片可测试视觉模型看图回复）"
@@ -1842,6 +2738,7 @@ class WeChatBotGUI(FramelessMainWindow):
         msg = self.sandboxPage.entTestMsg.text().strip()
         img_path = self.sandbox_img_path or ""
         if not msg and not img_path:
+            self._log_operation("沙盒测试被拦截", "未输入文本且未附带图片")
             self._toast_warning("提示", "请输入发送内容，或先附带一张测试图片！")
             return
 
@@ -1855,11 +2752,16 @@ class WeChatBotGUI(FramelessMainWindow):
         temperature = _safe_float(oa.get("temperature", 0.7), 0.7, 0.0, 2.0)
 
         if not api_key:
+            self._log_operation("沙盒测试被拦截", "未配置 API Key")
             self.sandboxPage.txtTestOut.setPlainText(
                 "❌ 请先在【AI 引擎】设置中填入有效的 API Key！"
             )
             return
 
+        self._log_operation(
+            "开始沙盒测试",
+            f"发送者={sender} | 内容={msg[:80]} | 附带图片={bool(img_path)} | 模型={model}",
+        )
         self.sandboxPage.btnRunTest.setEnabled(False)
         self.sandboxPage.btnRunTest.setText("正在生成中...")
         self.sandboxPage.ringLoading.show()
@@ -1867,13 +2769,17 @@ class WeChatBotGUI(FramelessMainWindow):
             "🤖 正在后台调用大模型生成回复，界面保持流畅响应...\n"
         )
 
-        base_prompt = self.config_data.get("system_prompt") or DEFAULT_PROMPTS.get(
-            DEFAULT_PRESET_KEY, ""
-        )
-        persona_desc, matched_key, is_default_fallback = resolve_friend_persona(
-            self.config_data, sender
-        )
+        cfg_snapshot = dict(self.config_data)
         kb_cfg = dict(self.config_data.get("knowledge_base") or {})
+        contact_profiles_map = {}
+        self_profiles_map = {}
+        if kb_engine is not None:
+            try:
+                mgr = kb_engine.get_manager()
+                contact_profiles_map = mgr.list_contact_profiles()
+                self_profiles_map = mgr.list_self_profiles()
+            except Exception:
+                pass
         url = (
             api_base
             if api_base.endswith("/chat/completions")
@@ -1887,36 +2793,35 @@ class WeChatBotGUI(FramelessMainWindow):
         def _worker():
             t0 = time.time()
             now_time = time.strftime("%H:%M")
-            output_rule = (
-                "【微信输出底线】：只输出最终发给对方的一段自然微信口语；"
-                "禁止括号心理或动作描写，禁止 Markdown 符号与分点列表，禁止透露 AI 或机器人身份。"
-            )
-            if persona_desc and not is_default_fallback:
-                prompt = (
-                    f"{base_prompt}\n"
-                    f"【当前互动好友】：好友【{sender}】，当前时间{now_time}。\n"
-                    f"【该好友专属人设（最高优先级）】：{persona_desc}\n"
-                    f"【优先级规则】：若上述【该好友专属人设】的称呼、关系定位或语气风格与前文全局人设存在冲突，"
-                    f"必须严格以【该好友专属人设】为准覆盖执行，仅继承通用的去AI味与防暴露底线。\n"
-                    f"{output_rule}"
-                )
-            elif persona_desc and is_default_fallback:
-                prompt = (
-                    f"{base_prompt}\n"
-                    f"【当前互动好友】：好友【{sender}】，当前时间{now_time}。\n"
-                    f"【默认好友人设补充】：{persona_desc}\n"
-                    f"{output_rule}"
+            if chat_prompt_builder is not None:
+                prompt, prompt_meta = chat_prompt_builder.build_chat_prompt(
+                    cfg_snapshot, sender, now_time, contact_profiles_map, self_profiles_map
                 )
             else:
-                prompt = (
-                    f"{base_prompt}\n"
-                    f"【当前互动好友】：好友【{sender}】，当前时间{now_time}。\n"
-                    f"{output_rule}"
-                )
+                prompt = (cfg_snapshot.get("system_prompt") or "").strip()
+                prompt_meta = {
+                    "self_profile_name": "默认", "self_fallback": True, "missing_binding": "",
+                    "profile_key": None, "has_profile": False, "event_count": 0,
+                    "is_default_profile": False, "skills": [],
+                }
+            skill_status_line = "未绑定"
+            if skills_engine is not None:
+                try:
+                    skills_block, loaded_skills, missing_skills = skills_engine.build_skills_prompt_for_names(
+                        cfg_snapshot, sender, prompt_meta.get("skills") or []
+                    )
+                    if skills_block:
+                        prompt += "\n" + skills_block
+                        skill_status_line = f"已挂载 {', '.join(loaded_skills)}"
+                    elif missing_skills:
+                        skill_status_line = f"技能缺失: {', '.join(missing_skills)}"
+                except Exception as e:
+                    skill_status_line = f"加载异常 ({e})"
+
             kb_status_line = "未启用"
             if kb_engine is not None and kb_cfg.get("enabled", True):
                 try:
-                    kb_res = kb_engine.retrieve_for_query(msg, kb_cfg)
+                    kb_res = kb_engine.retrieve_for_query(msg, kb_cfg, sender=sender)
                     kb_block = kb_engine.build_kb_prompt_block(kb_res)
                     if kb_block:
                         prompt += kb_block
@@ -1963,6 +2868,7 @@ class WeChatBotGUI(FramelessMainWindow):
                         img_status_line = f"\n[⚠️ 图片编码失败: {e}]"
 
             if not msg and not img_encoded_ok:
+                self._log_operation("沙盒测试失败", "未输入文字且测试图片读取/编码失败")
                 result_text = (
                     "❌ 测试未发出：当前未输入文字且测试图片读取/编码失败，请重新选择有效图片或输入文字。"
                     f"{img_status_line}"
@@ -1974,8 +2880,8 @@ class WeChatBotGUI(FramelessMainWindow):
                         pass
                 return
 
-            include_prefix_snap = bool(self.config_data.get("include_prefix", False))
-            reply_prefix_snap = str(self.config_data.get("reply_prefix", "") or "")
+            include_prefix_snap = bool(cfg_snapshot.get("include_prefix", False))
+            reply_prefix_snap = str(cfg_snapshot.get("reply_prefix", "") or "")
             payload = {
                 "model": model,
                 "messages": [
@@ -2004,25 +2910,48 @@ class WeChatBotGUI(FramelessMainWindow):
                     if include_prefix_snap and reply_prefix_snap and reply:
                         reply = f"{reply_prefix_snap}{reply}"
                     dur = round(time.time() - t0, 2)
-                    if persona_desc and not is_default_fallback:
-                        persona_tag = f"\n[🎭 专属人设: 已命中「{matched_key}」（最高优先级覆盖）]"
-                    elif persona_desc and is_default_fallback:
-                        persona_tag = "\n[🎭 专属人设: 已回落「默认」兜底]"
+                    self_name = prompt_meta.get("self_profile_name") or "默认"
+                    if prompt_meta.get("self_fallback"):
+                        self_tag = f"\n[🎭 我的档案: {self_name}（默认/回落）]"
                     else:
-                        persona_tag = ""
+                        self_tag = f"\n[🎭 我的档案: {self_name}]"
+                    if prompt_meta.get("has_profile"):
+                        p_key = prompt_meta.get("profile_key")
+                        default_suffix = "（默认兜底）" if prompt_meta.get("is_default_profile") else ""
+                        contact_tag = (
+                            f"\n[🧠 联系人档案: 命中「{p_key}」{default_suffix} | "
+                            f"关键事件 {prompt_meta.get('event_count', 0)} 条]"
+                        )
+                    else:
+                        contact_tag = "\n[🧠 联系人档案: 未配置]"
                     result_text = (
                         f"{reply}\n\n"
-                        f"[📚 知识库: {kb_status_line}]"
-                        f"{persona_tag}"
+                        f"[📚 知识库: {kb_status_line}]\n"
+                        f"[🧩 专属技能: {skill_status_line}]"
+                        f"{self_tag}"
+                        f"{contact_tag}"
                         f"{img_status_line}\n"
                         f"[⏱️ 耗时: {dur} 秒]"
+                    )
+                    self._log_operation(
+                        "沙盒测试完成",
+                        f"发送者={sender} | 耗时={dur}秒 | 知识库={kb_status_line} | "
+                        f"技能={skill_status_line} | 回复={reply[:100]}",
                     )
                 else:
                     result_text = (
                         f"❌ API 请求失败 (状态码 {res.status_code}):\n{res.text}"
                     )
+                    self._log_operation(
+                        "沙盒测试失败",
+                        f"发送者={sender} | HTTP状态={res.status_code}",
+                    )
             except Exception as e:
                 result_text = f"❌ 请求大模型出错: {e}"
+                self._log_operation(
+                    "沙盒测试异常",
+                    f"发送者={sender} | 错误={e}",
+                )
 
             if self.is_monitoring:
                 try:
@@ -2274,6 +3203,7 @@ class WeChatBotGUI(FramelessMainWindow):
     def _on_bot_action_finished(self, level: str, title: str, content: str):
         self._bot_action_busy = False
         self._set_bot_buttons_enabled(True)
+        self._log_operation(f"守护进程操作结果·{title}", content)
         # 停止守护时微信已从离屏释放回原位，同步切换按钮文案（仅在主线程操作控件）
         if title == "已停止" and "还原回桌面" in (content or ""):
             try:
@@ -2292,27 +3222,10 @@ class WeChatBotGUI(FramelessMainWindow):
     def start_bot(self):
         if self._bot_action_busy:
             return
+        self._log_operation("启动自动回复守护进程")
         self._bot_action_busy = True
         self._set_bot_buttons_enabled(False)
         self.save_ui_to_config(show_msg=False)
-
-        # 方案 B：点击启动时只要微信尚未处于离屏空间（无论是最小化还是在桌面显示），
-        # 就自动将其移入离屏，使后台守护进程拉起后立即恢复全速自动回复（仅在点击启动这一刻执行一次）。
-        auto_offscreened = False
-        try:
-            wx_hwnd, _ = get_wechat_hwnd(force_refresh=True)
-            if wx_hwnd:
-                wx_rect = wintypes.RECT()
-                user32.GetWindowRect(wx_hwnd, ctypes.byref(wx_rect))
-                wx_iconic = bool(user32.IsIconic(wx_hwnd))
-                # 已离屏则跳过重复移动；其余情况（最小化 / 桌面显示）一律自动移入离屏
-                if wx_iconic or not _is_rect_offscreen(wx_rect):
-                    self._move_wechat_offscreen(
-                        wx_hwnd, rect=wx_rect, is_iconic=wx_iconic
-                    )
-                    auto_offscreened = True
-        except Exception:
-            auto_offscreened = False
 
         def _worker():
             com_hr = _ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
@@ -2364,18 +3277,11 @@ class WeChatBotGUI(FramelessMainWindow):
                             alive = True
                             break
                     if alive:
-                        if auto_offscreened:
-                            msg = (
-                                "success",
-                                "启动成功",
-                                "微信已自动移入离屏空间，AI 自动回复守护进程已在后台静默启动！",
-                            )
-                        else:
-                            msg = (
-                                "success",
-                                "启动成功",
-                                "微信 AI 自动回复守护进程已在后台静默启动（无黑框模式）！",
-                            )
+                        msg = (
+                            "success",
+                            "启动成功",
+                            "微信 AI 自动回复守护进程已在后台静默启动（无黑框模式）！",
+                        )
                     else:
                         msg = (
                             "error",
@@ -2401,6 +3307,7 @@ class WeChatBotGUI(FramelessMainWindow):
     def stop_bot(self):
         if self._bot_action_busy:
             return
+        self._log_operation("停止自动回复守护进程")
         self._bot_action_busy = True
         self._set_bot_buttons_enabled(False)
 
@@ -2444,6 +3351,7 @@ class WeChatBotGUI(FramelessMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def restart_bot(self):
+        self._log_operation("重启自动回复守护进程")
         self.start_bot()
 
     def _move_wechat_offscreen(self, hwnd, rect=None, is_iconic=None):
@@ -2537,6 +3445,7 @@ class WeChatBotGUI(FramelessMainWindow):
         try:
             hwnd, _ = get_wechat_hwnd()
             if not hwnd:
+                self._log_operation("隐藏/召回微信失败", "未检测到微信窗口")
                 self._toast_warning("提示", "未检测到微信窗口！请先登录打开微信。")
                 return
             rect = wintypes.RECT()
@@ -2550,6 +3459,7 @@ class WeChatBotGUI(FramelessMainWindow):
                 )
                 if restored:
                     x, y, w, h = restored
+                    self._log_operation("召回微信窗口", f"位置=({x}, {y}) | 尺寸={w}x{h}")
                     self._toast_success(
                         "已召回微信", f"已还原到桌面最前端 ({x}, {y})，尺寸 {w}x{h}"
                     )
@@ -2557,11 +3467,13 @@ class WeChatBotGUI(FramelessMainWindow):
                     self._toast_warning("提示", "未检测到处于离屏状态的微信窗口！")
             else:
                 self._move_wechat_offscreen(hwnd, rect=rect, is_iconic=is_iconic)
+                self._log_operation("隐藏微信至离屏")
                 self._toast_success(
                     "已隐藏至离屏",
                     "微信已移入离屏隐形空间，桌面零占位，后台 AI 依然全速秒回！",
                 )
         except Exception as e:
+            self._log_operation("切换微信离屏状态失败", str(e))
             self._alert_error("错误", f"切换离屏状态失败: {e}")
 
     def clear_logs(self):
@@ -2572,6 +3484,7 @@ class WeChatBotGUI(FramelessMainWindow):
                 self.log_pos = 0
                 self._log_gen += 1
             self.homePage.txtLog.clear()
+            self._log_operation("清空运行日志")
         except Exception as e:
             self._alert_error("清空失败", f"无法清空日志文件（可能正被占用）: {e}")
 
@@ -2579,6 +3492,7 @@ class WeChatBotGUI(FramelessMainWindow):
         if not os.path.exists(LOG_FILE):
             self._toast_info("提示", "暂无日志文件。")
             return
+        self._log_operation("打开运行日志文件")
         try:
             os.startfile(LOG_FILE)
         except OSError:
@@ -2675,11 +3589,13 @@ class WeChatBotGUI(FramelessMainWindow):
                 if proc.returncode != 0:
                     raise RuntimeError(f"cscript 退出码: {proc.returncode}")
 
+            self._log_operation("创建桌面快捷方式", shortcut_name)
             self._toast_success(
                 "快捷方式已创建",
                 f"已在桌面生成：{shortcut_name}",
             )
         except Exception as e:
+            self._log_operation("创建桌面快捷方式失败", str(e))
             self._alert_error("错误", f"创建快捷方式失败: {e}")
 
     # ------------------------------------------------------------------
@@ -2852,43 +3768,105 @@ class WeChatBotGUI(FramelessMainWindow):
                 txt.ensureCursorVisible()
 
 
-_GUI_MUTEX_HANDLE = None
-
-
-def _acquire_gui_single_instance() -> bool:
-    """基于工作目录哈希创建 Windows Named Mutex，防止双击多开多个控制中心并发写配置。"""
-    global _GUI_MUTEX_HANDLE
+def _is_same_workspace_script_process(proc, script_name: str) -> bool:
     try:
-        dir_hash = hashlib.md5(
-            os.path.normcase(os.path.abspath(WORKSPACE_DIR)).encode("utf-8")
-        ).hexdigest()[:12]
-        mutex_name = f"Local\\WeChatBotGUI_PureQt_{dir_hash}"
-        handle = _kernel32.CreateMutexW(None, False, mutex_name)
-        if handle and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-            _kernel32.CloseHandle(handle)
+        name = (proc.info.get("name") or "").lower()
+        if "python" not in name:
             return False
-        _GUI_MUTEX_HANDLE = handle
-        return True
+        args = [str(c).strip().strip('"') for c in (proc.info.get("cmdline") or [])[1:]]
+        script = None
+        skip_next = False
+        for a in args:
+            if skip_next:
+                skip_next = False
+                continue
+            if a in ("-m", "-c"):
+                return False
+            if a in ("-W", "-X", "-Q"):
+                skip_next = True
+                continue
+            if a.startswith("-"):
+                continue
+            script = a
+            break
+        if not script or os.path.basename(script).lower() != script_name.lower():
+            return False
+        ws_norm = os.path.normcase(os.path.abspath(WORKSPACE_DIR))
+        if os.path.isabs(script):
+            return os.path.normcase(os.path.dirname(os.path.abspath(script))) == ws_norm
+        try:
+            return os.path.normcase(os.path.abspath(proc.cwd())) == ws_norm
+        except Exception:
+            return False
     except Exception:
-        return True
+        return False
+
+
+def _terminate_proc_force(proc, timeout: float = 0.8) -> None:
+    try:
+        proc.terminate()
+    except psutil.NoSuchProcess:
+        return
+    except Exception:
+        return
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _cleanup_previous_processes() -> None:
+    """本次启动前销毁旧控制中心与旧 AI 监听进程，确保无历史进程残留。"""
+    my_pid = os.getpid()
+    skip = {my_pid}
+    try:
+        p = psutil.Process(my_pid)
+        while True:
+            parent = p.parent()
+            if not parent:
+                break
+            skip.add(parent.pid)
+            p = parent
+    except Exception:
+        pass
+    targets = []
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            if proc.info["pid"] in skip:
+                continue
+            if _is_same_workspace_script_process(
+                proc, "wechat_bot_gui_dev.py"
+            ) or _is_same_workspace_script_process(proc, "wechat_ai_bot_dev.py"):
+                targets.append(proc)
+        except Exception:
+            pass
+    for proc in targets:
+        _terminate_proc_force(proc)
+    try:
+        if os.path.exists(PID_FILE):
+            os.remove(PID_FILE)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
+    _cleanup_previous_processes()
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
     theme_manager.init_auto_theme()
-    if not _acquire_gui_single_instance():
-        dlg = ConfirmDialog(
-            "控制中心已在运行",
-            "检测到当前目录的微信 AI 控制中心已经打开，请勿重复启动。",
-            ok_text="我知道了",
-            show_cancel=False,
-        )
-        dlg.exec()
-        dlg.deleteLater()
-        sys.exit(0)
     win = WeChatBotGUI()
+    try:
+        win.kill_bot_processes()
+    except Exception:
+        pass
+    try:
+        win._restore_wechat_from_offscreen(bring_to_front=False, update_ui=False)
+    except Exception:
+        pass
     win.show()
     sys.exit(app.exec())

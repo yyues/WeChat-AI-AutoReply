@@ -29,6 +29,7 @@ MANIFEST
 # PyInstaller / Packaging binaries & large installer assets
 *.manifest
 *.spec
+!packaging/*.spec
 *.exe
 *.zip
 *.msi
@@ -48,6 +49,8 @@ knowledge_base/
 # Environment variables & secrets
 .env
 .env.*
+.venv/
+venv/
 
 # IDE & OS files
 .vscode/
@@ -61,3 +64,10 @@ Thumbs.db
 口述文案*.md
 流程图*.md
 流程图*.html
+
+
+.trae
+.screenshots
+
+node_modules
+ui_web/dist/

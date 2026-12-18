@@ -1,0 +1,227 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  App as AntdApp,
+  Button,
+  ConfigProvider,
+  Layout,
+  Menu,
+  Space,
+  Tooltip,
+  Typography,
+  theme as antdTheme,
+} from 'antd'
+import zhCN from 'antd/locale/zh_CN'
+import {
+  BookOutlined,
+  BorderOutlined,
+  BulbFilled,
+  BulbOutlined,
+  CloseOutlined,
+  FormOutlined,
+  HomeOutlined,
+  MinusOutlined,
+  RobotOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  TeamOutlined,
+  WechatOutlined,
+} from '@ant-design/icons'
+import { get } from './api'
+import { buildTheme } from './theme'
+import type { RouteKey } from './types'
+import HomePage from './pages/HomePage'
+import EnginePage from './pages/EnginePage'
+import PromptPage from './pages/PromptPage'
+import AnalyzePage from './pages/AnalyzePage'
+import WhitelistPage from './pages/WhitelistPage'
+import KnowledgeBasePage from './pages/KnowledgeBasePage'
+import SandboxPage from './pages/SandboxPage'
+
+const NAV_ITEMS: { key: RouteKey; label: string; icon: React.ReactNode }[] = [
+  { key: 'home', label: '控制台', icon: <HomeOutlined /> },
+  { key: 'engine', label: 'AI 引擎', icon: <SettingOutlined /> },
+  { key: 'prompt', label: '聊天 Prompt', icon: <FormOutlined /> },
+  { key: 'analyze', label: 'AI 解析', icon: <SearchOutlined /> },
+  { key: 'whitelist', label: '白名单', icon: <TeamOutlined /> },
+  { key: 'kb', label: '知识库', icon: <BookOutlined /> },
+  { key: 'sandbox', label: '测试沙盒', icon: <RobotOutlined /> },
+]
+
+function getInitialDark(): boolean {
+  const saved = localStorage.getItem('theme')
+  if (saved === 'dark') return true
+  if (saved === 'light') return false
+  return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+}
+
+function callWindow(action: 'minimize' | 'toggle_maximize' | 'close') {
+  const api = (window as any).pywebview?.api
+  if (api && typeof api[action] === 'function') {
+    try {
+      api[action]()
+    } catch {
+      // ignore in browser dev mode
+    }
+  }
+}
+
+function Shell({
+  dark,
+  onToggleTheme,
+  route,
+  setRoute,
+}: {
+  dark: boolean
+  onToggleTheme: () => void
+  route: RouteKey
+  setRoute: (r: RouteKey) => void
+}) {
+  const { token } = antdTheme.useToken()
+  const { notification } = AntdApp.useApp()
+  const { Header, Sider, Content } = Layout
+
+  useEffect(() => {
+    get<{ config_error?: string | null }>('/api/health')
+      .then((res) => {
+        if (res.config_error) {
+          notification.error({
+            message: '配置文件语法异常已自动备份',
+            description: <div style={{ whiteSpace: 'pre-wrap' }}>{res.config_error}</div>,
+            duration: 0,
+            placement: 'topRight',
+          })
+        }
+      })
+      .catch(() => {})
+  }, [notification])
+
+  const menuItems = NAV_ITEMS.map((item) => ({
+    key: item.key,
+    icon: item.icon,
+    label: item.label,
+  }))
+
+  return (
+    <Layout style={{ height: '100vh', color: token.colorText }}>
+      <Header
+        style={{
+          height: 48,
+          lineHeight: '48px',
+          padding: '0 8px 0 16px',
+          background: token.colorBgContainer,
+          borderBottom: `1px solid ${token.colorBorderSecondary}`,
+          display: 'flex',
+          alignItems: 'center',
+          userSelect: 'none',
+        }}
+      >
+        <div
+          className="title-drag pywebview-drag-region"
+          onDoubleClick={() => callWindow('toggle_maximize')}
+        >
+          <WechatOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
+          <Typography.Text strong style={{ fontSize: 13 }}>
+            微信 AI 自动回复 · 控制中心
+          </Typography.Text>
+        </div>
+        <Space size={0}>
+          <Tooltip title="最小化">
+            <Button
+              type="text"
+              icon={<MinusOutlined />}
+              aria-label="最小化"
+              onClick={() => callWindow('minimize')}
+            />
+          </Tooltip>
+          <Tooltip title="最大化 / 还原">
+            <Button
+              type="text"
+              icon={<BorderOutlined />}
+              aria-label="最大化"
+              onClick={() => callWindow('toggle_maximize')}
+            />
+          </Tooltip>
+          <Tooltip title="关闭">
+            <Button
+              type="text"
+              danger
+              icon={<CloseOutlined />}
+              aria-label="关闭"
+              onClick={() => callWindow('close')}
+            />
+          </Tooltip>
+        </Space>
+      </Header>
+
+      <Layout style={{ minHeight: 0 }}>
+        <Sider
+          width={80}
+          theme="light"
+          style={{
+            background: token.colorBgContainer,
+            borderRight: `1px solid ${token.colorBorderSecondary}`,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <Menu
+              mode="inline"
+              theme="light"
+              className="rail-menu"
+              selectedKeys={[route]}
+              items={menuItems}
+              onClick={({ key }) => setRoute(key as RouteKey)}
+              style={{ flex: 1, borderInlineEnd: 'none', background: 'transparent', paddingTop: 4 }}
+            />
+            <div style={{ padding: '6px 4px 10px' }}>
+              <Tooltip title={dark ? '切换到亮色主题' : '切换到暗色主题'}>
+                <Button
+                  type="text"
+                  block
+                  className="rail-theme-btn"
+                  icon={dark ? <BulbFilled /> : <BulbOutlined />}
+                  onClick={onToggleTheme}
+                >
+                  切换主题
+                </Button>
+              </Tooltip>
+            </div>
+          </div>
+        </Sider>
+        <Content style={{ minWidth: 0, overflow: 'auto', background: token.colorBgLayout }}>
+          {route === 'home' && <HomePage />}
+          {route === 'engine' && <EnginePage />}
+          {route === 'prompt' && <PromptPage />}
+          {route === 'analyze' && <AnalyzePage />}
+          {route === 'whitelist' && <WhitelistPage />}
+          {route === 'kb' && <KnowledgeBasePage />}
+          {route === 'sandbox' && <SandboxPage />}
+        </Content>
+      </Layout>
+    </Layout>
+  )
+}
+
+export default function App() {
+  const [dark, setDark] = useState(getInitialDark)
+  const [route, setRoute] = useState<RouteKey>('home')
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem('theme', dark ? 'dark' : 'light')
+  }, [dark])
+
+  const themeConfig = useMemo(() => buildTheme(dark), [dark])
+
+  return (
+    <ConfigProvider locale={zhCN} theme={themeConfig}>
+      <AntdApp>
+        <Shell
+          dark={dark}
+          onToggleTheme={() => setDark((d) => !d)}
+          route={route}
+          setRoute={setRoute}
+        />
+      </AntdApp>
+    </ConfigProvider>
+  )
+}

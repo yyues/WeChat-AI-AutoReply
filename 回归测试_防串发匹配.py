@@ -83,8 +83,14 @@ check("顶栏放行真实省略号截断 '欧阳娜娜...'", is_name_matched_str
 check("左栏放行真实省略号截断 '欧阳娜娜...'", is_name_matched_strict("欧阳娜娜...", ["欧阳娜娜姐"], is_header=False)[0], True)
 
 print("=== 5. 配置 null/脏数据防崩（GUI load_config 归一化） ===")
-ns2 = {"os": os, "json": json, "print": print, "re": re, "shutil": __import__("shutil"), "time": __import__("time"), "CONFIG_FILE": None}
-extract(GUI, {"DEFAULT_PROMPTS", "load_config"}, ns2)
+ns2 = {"os": os, "json": json, "print": print, "re": re, "shutil": __import__("shutil"), "time": __import__("time"), "CONFIG_FILE": None, "skills_engine": None, "db_engine": None}
+extract(GUI, {
+    "DEFAULT_PROMPTS",
+    "DEFAULT_CHAT_ANALYZE_PROMPT",
+    "DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT",
+    "DEFAULT_CHAT_ANALYZE_MERGE_PROMPT",
+    "load_config",
+}, ns2)
 tmp = os.path.join(tempfile.gettempdir(), "_reg_cfg_null.json")
 with open(tmp, "w", encoding="utf-8") as f:
     json.dump({"whitelist": None, "blacklist": ["微信支付", 123, None], "system_prompt": "x"}, f)

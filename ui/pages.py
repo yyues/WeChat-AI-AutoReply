@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QSizePolicy,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -333,9 +334,9 @@ class EnginePage(ScrollArea):
 
 
 class PromptPage(ScrollArea):
-    """System prompt presets and per-friend persona configuration page."""
+    """聊天 Prompt：我的档案、联系人档案与绑定（档案统一归档在知识库）。"""
 
-    def __init__(self, presets: list[str], parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("promptPage")
 
@@ -349,48 +350,63 @@ class PromptPage(ScrollArea):
 
         header = QVBoxLayout()
         header.setSpacing(2)
-        header.addWidget(SubtitleLabel("人设与指令 Prompt", container))
+        header.addWidget(SubtitleLabel("聊天 Prompt", container))
         header.addWidget(
             CaptionLabel(
-                "选择预设人设或自由定制主指令，并支持为不同好友单独配置专属说话语气",
+                "配置我的档案（不同聊天场景的人设）、联系人档案（基本信息/注意事项/关键事件），"
+                "并按好友/群聊绑定我的档案与 Skill",
                 container,
             )
         )
         root.addLayout(header)
 
-        # Global prompt card
-        prompt_card = CardWidget(container)
-        p_lay = QVBoxLayout(prompt_card)
-        p_lay.setContentsMargins(18, 14, 18, 14)
-        p_lay.setSpacing(8)
+        # My profiles card
+        my_card = CardWidget(container)
+        my_lay = QVBoxLayout(my_card)
+        my_lay.setContentsMargins(18, 14, 18, 14)
+        my_lay.setSpacing(8)
 
-        top_bar = QHBoxLayout()
-        top_bar.addWidget(StrongBodyLabel("🎭 预设人设风格:", prompt_card))
-        self.cboPresets = ComboBox(prompt_card)
-        self.cboPresets.addItems(presets)
-        self.cboPresets.setMinimumWidth(265)
-        top_bar.addWidget(self.cboPresets)
-        self.lblPromptChars = CaptionLabel("0 字", prompt_card)
-        top_bar.addSpacing(8)
-        top_bar.addWidget(self.lblPromptChars)
-        top_bar.addStretch(1)
-        self.btnSavePrompt = PrimaryPushButton("save", "保存人设 Prompt", prompt_card)
-        top_bar.addWidget(self.btnSavePrompt)
-        p_lay.addLayout(top_bar)
-
-        p_lay.addWidget(
-            CaptionLabel(
-                "💡 选择上方预设后可直接在下方微调，修改后会自动归档到「✏️ 自由定制」防止切换覆盖。",
-                prompt_card,
-            )
+        my_top = QHBoxLayout()
+        my_title_box = QVBoxLayout()
+        my_title_box.setSpacing(2)
+        my_title_box.addWidget(StrongBodyLabel("🎭 我的档案（我的人设）", my_card))
+        my_sub = CaptionLabel(
+            "我的档案自动归档到知识库（「我的档案-名称.txt」）；可按家人/好友/职场等聊天场景建立多份，"
+            "每份包含场景人设 Prompt、该场景下的基本信息与注意事项，并在联系人上绑定对应档案",
+            my_card,
         )
+        my_sub.setWordWrap(True)
+        my_title_box.addWidget(my_sub)
+        my_top.addLayout(my_title_box, 1)
 
-        self.txtPrompt = PlainTextEdit(prompt_card)
-        self.txtPrompt.setMinimumHeight(165)
-        p_lay.addWidget(self.txtPrompt)
-        root.addWidget(prompt_card)
+        self.btnAddMyProfile = PushButton("add", "新增", my_card)
+        self.btnEditMyProfile = PushButton("edit", "编辑", my_card)
+        self.btnDelMyProfile = PushButton("delete", "删除", my_card)
+        self.btnSetDefaultMyProfile = PushButton("check", "设为默认", my_card)
+        my_top.addWidget(self.btnAddMyProfile)
+        my_top.addWidget(self.btnEditMyProfile)
+        my_top.addWidget(self.btnDelMyProfile)
+        my_top.addWidget(self.btnSetDefaultMyProfile)
+        my_lay.addLayout(my_top)
 
-        # Per-friend persona card
+        self.tblMyProfiles = TableWidget(my_card)
+        self.tblMyProfiles.setColumnCount(3)
+        self.tblMyProfiles.setHorizontalHeaderLabels(["档案名称", "默认", "内容摘要"])
+        self.tblMyProfiles.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tblMyProfiles.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tblMyProfiles.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tblMyProfiles.verticalHeader().setVisible(False)
+        self.tblMyProfiles.setWordWrap(True)
+        self.tblMyProfiles.setMinimumHeight(170)
+        self.tblMyProfiles.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
+        self.tblMyProfiles.horizontalHeader().setMinimumSectionSize(96)
+        self.tblMyProfiles.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tblMyProfiles.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tblMyProfiles.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        my_lay.addWidget(self.tblMyProfiles)
+        root.addWidget(my_card)
+
+        # Contact profiles card
         fp_card = CardWidget(container)
         fp_lay = QVBoxLayout(fp_card)
         fp_lay.setContentsMargins(18, 14, 18, 14)
@@ -400,43 +416,159 @@ class PromptPage(ScrollArea):
         fp_title_box = QVBoxLayout()
         fp_title_box.setSpacing(2)
         fp_title_box.addWidget(
-            StrongBodyLabel("✨ 千人千面 · 好友专属人设 (friend_personas)", fp_card)
+            StrongBodyLabel("✨ 联系人 / 群聊档案与绑定", fp_card)
         )
         fp_sub = CaptionLabel(
-            "按好友备注名命中时优先覆盖上方全局风格；支持填「默认」作为未单独配置好友的兜底人设，保存即热生效",
+            "联系人档案自动归档到知识库（「联系人档案-名称.txt」）；由「AI 解析」根据聊天记录自动总结完善，"
+            "也可在此人工微调专属人设、基本信息、注意事项、关键事件节点，并绑定我的档案与 Skill；填「默认」可作兜底",
             fp_card,
         )
         fp_sub.setWordWrap(True)
         fp_title_box.addWidget(fp_sub)
         fp_top.addLayout(fp_title_box, 1)
 
-        self.btnAddPersona = PushButton("add", "新增", fp_card)
-        self.btnEditPersona = PushButton("edit", "编辑", fp_card)
-        self.btnDelPersona = PushButton("delete", "删除", fp_card)
-        fp_top.addWidget(self.btnAddPersona)
-        fp_top.addWidget(self.btnEditPersona)
-        fp_top.addWidget(self.btnDelPersona)
+        self.btnAddProfile = PushButton("add", "新增", fp_card)
+        self.btnEditProfile = PushButton("edit", "编辑", fp_card)
+        self.btnDelProfile = PushButton("delete", "删除", fp_card)
+        fp_top.addWidget(self.btnAddProfile)
+        fp_top.addWidget(self.btnEditProfile)
+        fp_top.addWidget(self.btnDelProfile)
         fp_lay.addLayout(fp_top)
 
-        self.tblPersonas = TableWidget(fp_card)
-        self.tblPersonas.setColumnCount(2)
-        self.tblPersonas.setHorizontalHeaderLabels(["好友备注名", "专属人设描述"])
-        self.tblPersonas.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.tblPersonas.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.tblPersonas.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.tblPersonas.verticalHeader().setVisible(False)
-        self.tblPersonas.setWordWrap(True)
-        self.tblPersonas.setMinimumHeight(210)
-        self.tblPersonas.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
-        self.tblPersonas.horizontalHeader().setMinimumSectionSize(116)
-        self.tblPersonas.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeToContents
+        self.tblContactProfiles = TableWidget(fp_card)
+        self.tblContactProfiles.setColumnCount(5)
+        self.tblContactProfiles.setHorizontalHeaderLabels(
+            ["联系人/群聊", "使用我的档案", "绑定 Skill", "关键事件", "注意事项"]
         )
-        self.tblPersonas.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.Stretch
+        self.tblContactProfiles.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tblContactProfiles.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tblContactProfiles.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tblContactProfiles.verticalHeader().setVisible(False)
+        self.tblContactProfiles.setWordWrap(True)
+        self.tblContactProfiles.setMinimumHeight(220)
+        self.tblContactProfiles.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
+        self.tblContactProfiles.horizontalHeader().setMinimumSectionSize(96)
+        for col in (0, 1, 2, 3):
+            self.tblContactProfiles.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.ResizeToContents
+            )
+        self.tblContactProfiles.horizontalHeader().setSectionResizeMode(
+            4, QHeaderView.Stretch
         )
-        fp_lay.addWidget(self.tblPersonas)
+        fp_lay.addWidget(self.tblContactProfiles)
         root.addWidget(fp_card)
+
+        root.addStretch(1)
+
+
+class AnalyzePage(ScrollArea):
+    """AI 解析独立页：读取聊天记录，自动完善并落地知识库联系人档案。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("analyzePage")
+
+        container = QWidget(self)
+        container.setObjectName("scrollContent")
+        self.setWidget(container)
+
+        root = QVBoxLayout(container)
+        root.setContentsMargins(24, 16, 24, 18)
+        root.setSpacing(12)
+
+        header = QVBoxLayout()
+        header.setSpacing(2)
+        header.addWidget(SubtitleLabel("AI 解析 · 自动完善联系人档案与关键事件", container))
+        header.addWidget(
+            CaptionLabel(
+                "读取本地微信聊天记录，AI 自动提取对方基本信息、注意事项与关键事件节点，"
+                "并自动写入/更新知识库中的联系人档案（无需手工保存）；如需微调请到「聊天 Prompt」页",
+                container,
+            )
+        )
+        root.addLayout(header)
+
+        chat_card = CardWidget(container)
+        chat_lay = QVBoxLayout(chat_card)
+        chat_lay.setContentsMargins(18, 14, 18, 14)
+        chat_lay.setSpacing(8)
+
+        chat_lay.addWidget(
+            StrongBodyLabel("🧠 解析聊天记录 · 自动更新知识库联系人档案", chat_card)
+        )
+        chat_sub = CaptionLabel(
+            "输入或从白名单选择好友/群聊，按所选时间范围自动读取本地微信数据库的历史聊天记录，"
+            "记录较长时会自动分段总结，最终结构化合并写入知识库「联系人档案-名称」受管文档。",
+            chat_card,
+        )
+        chat_sub.setWordWrap(True)
+        chat_lay.addWidget(chat_sub)
+
+        friend_row = QHBoxLayout()
+        friend_row.setSpacing(8)
+        friend_row.addWidget(BodyLabel("好友/群聊备注名:", chat_card))
+        self.entChatAnalyzeFriend = LineEdit(chat_card)
+        self.entChatAnalyzeFriend.setPlaceholderText("需与微信好友/群聊备注名一致，例如：好友A")
+        self.entChatAnalyzeFriend.setClearButtonEnabled(True)
+        friend_row.addWidget(self.entChatAnalyzeFriend, 1)
+        self.cboChatAnalyzeFriend = ComboBox(chat_card)
+        self.cboChatAnalyzeFriend.setMinimumWidth(200)
+        self.cboChatAnalyzeFriend.addItem("（从白名单快选）")
+        friend_row.addWidget(self.cboChatAnalyzeFriend)
+        chat_lay.addLayout(friend_row)
+
+        range_row = QHBoxLayout()
+        range_row.setSpacing(8)
+        range_row.addWidget(BodyLabel("解析时间范围:", chat_card))
+        self.cboChatAnalyzeRange = ComboBox(chat_card)
+        for key, label in (
+            ("1m", "近1个月"),
+            ("3m", "近3个月"),
+            ("6m", "近半年"),
+            ("1y", "近1年"),
+            ("2y", "近2年"),
+            ("3y", "近3年"),
+            ("4y", "近4年"),
+            ("5y", "近5年"),
+        ):
+            self.cboChatAnalyzeRange.addItem(label, key)
+        self.cboChatAnalyzeRange.setMinimumWidth(140)
+        range_row.addWidget(self.cboChatAnalyzeRange)
+        count_hint = CaptionLabel(
+            "按时间范围分页读取本地微信数据库并自动分段总结，无需选择文件（需 PC 微信已登录并可解密数据库）",
+            chat_card,
+        )
+        count_hint.setWordWrap(True)
+        range_row.addWidget(count_hint, 1)
+        chat_lay.addLayout(range_row)
+
+        prompt_head = QHBoxLayout()
+        prompt_head.setSpacing(8)
+        prompt_head.addWidget(
+            BodyLabel("解析提示词（支持 {friend} 占位符，保存后热生效）:", chat_card), 1
+        )
+        self.btnChatAnalyzeResetPrompt = PushButton("sync", "恢复默认", chat_card)
+        prompt_head.addWidget(self.btnChatAnalyzeResetPrompt)
+        chat_lay.addLayout(prompt_head)
+        self.txtChatAnalyzePrompt = PlainTextEdit(chat_card)
+        self.txtChatAnalyzePrompt.setMinimumHeight(170)
+        self.txtChatAnalyzePrompt.setPlaceholderText(
+            "留空则使用默认聊天记录解析提示词..."
+        )
+        chat_lay.addWidget(self.txtChatAnalyzePrompt)
+
+        act_row = QHBoxLayout()
+        act_row.setSpacing(8)
+        self.btnChatAnalyzeRun = PrimaryPushButton(
+            "bot", "AI 解析并更新档案", chat_card
+        )
+        self.lblChatAnalyzeStatus = CaptionLabel("待选择好友/群聊并解析聊天记录", chat_card)
+        self.lblChatAnalyzeStatus.setWordWrap(True)
+        act_row.addWidget(self.btnChatAnalyzeRun)
+        act_row.addWidget(self.lblChatAnalyzeStatus, 1)
+        chat_lay.addLayout(act_row)
+        root.addWidget(chat_card)
+
         root.addStretch(1)
 
 
@@ -607,9 +739,9 @@ class KnowledgeBasePage(QWidget):
         tbl_lay.setContentsMargins(14, 14, 14, 14)
 
         self.tblKb = TableWidget(tbl_card)
-        self.tblKb.setColumnCount(6)
+        self.tblKb.setColumnCount(7)
         self.tblKb.setHorizontalHeaderLabels(
-            ["状态", "文档名称", "格式", "字数", "切片数", "导入时间"]
+            ["状态", "文档名称", "归属好友", "格式", "字数", "切片数", "导入时间"]
         )
         self.tblKb.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tblKb.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -623,6 +755,7 @@ class KnowledgeBasePage(QWidget):
         hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
         tbl_lay.addWidget(self.tblKb)
         root.addWidget(tbl_card, 1)
 

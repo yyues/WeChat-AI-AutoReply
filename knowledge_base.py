@@ -14,6 +14,15 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 
+try:
+    import chat_prompt_builder as _prompt_builder
+except Exception:
+    _prompt_builder = None
+
+MANAGED_SELF_PROFILE = "self_profile"
+MANAGED_CONTACT_PROFILE = "contact_profile"
+MANAGED_PROFILE_KINDS = (MANAGED_SELF_PROFILE, MANAGED_CONTACT_PROFILE)
+
 # =============================================================================
 # 路径与基础常量 (兼容源码运行与 PyInstaller 打包模式)
 # =============================================================================
@@ -46,6 +55,15 @@ STOPWORDS = set(
 ) | set(list("的了呢啊吧吗哦嗯嘛呀哈在是我你他她它这那和与及就都也还很有个一不人会要么能"))
 
 _LOCK = threading.RLock()
+
+
+def _friend_matches(doc_friend, sender):
+    """好友专属知识匹配：支持去空格与忽略大小写。"""
+    a = str(doc_friend or "").strip()
+    b = str(sender or "").strip()
+    if not a or not b:
+        return False
+    return a == b or a.lower() == b.lower()
 
 
 # =============================================================================
@@ -449,6 +467,8 @@ class KnowledgeBaseManager:
         for doc in self._data.get("documents", []):
             if not doc.get("enabled", True):
                 continue
+            if doc.get("managed_kind") in MANAGED_PROFILE_KINDS:
+                continue
             d_id = doc.get("id", "")
             d_name = doc.get("name", "未命名文档")
             for ch in doc.get("chunks", []):
@@ -491,6 +511,8 @@ class KnowledgeBaseManager:
                     "char_count": int(d.get("char_count", 0)),
                     "chunk_count": len(d.get("chunks", [])),
                     "added_at": d.get("added_at", ""),
+                    "friend": str(d.get("friend") or ""),
+                    "managed_kind": str(d.get("managed_kind") or ""),
                 })
             return res
 
@@ -506,7 +528,13 @@ class KnowledgeBaseManager:
         self._load_if_needed()
         thr = int(DEFAULT_KB_CONFIG["direct_threshold"] if direct_threshold is None else direct_threshold)
         with _LOCK:
-            docs = self._data.get("documents", [])
+            all_docs = self._data.get("documents", [])
+            managed_docs = [
+                d for d in all_docs if d.get("managed_kind") in MANAGED_PROFILE_KINDS
+            ]
+            docs = [
+                d for d in all_docs if d.get("managed_kind") not in MANAGED_PROFILE_KINDS
+            ]
             enabled_docs = [d for d in docs if d.get("enabled", True)]
             enabled_chars = sum(int(d.get("char_count", 0)) for d in enabled_docs)
             total_chunks = sum(len(d.get("chunks", [])) for d in enabled_docs)
@@ -523,10 +551,11 @@ class KnowledgeBaseManager:
                 "enabled_chunks": total_chunks,
                 "mode": mode,
                 "direct_threshold": thr,
+                "managed_docs": len(managed_docs),
             }
 
-    def add_file(self, src_path, chunk_size=None, chunk_overlap=None):
-        """导入用户选择的本地文件，解析、切片并持久化"""
+    def add_file(self, src_path, chunk_size=None, chunk_overlap=None, friend=""):
+        """导入用户选择的本地文件，解析、切片并持久化；friend 非空表示归属指定好友模块"""
         text = extract_text_from_file(src_path)
         if not text:
             raise ValueError("文件内容为空，未提取到任何有效文字。")
@@ -555,6 +584,7 @@ class KnowledgeBaseManager:
                 "char_count": len(text),
                 "chunk_count": len(chunks),
                 "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "friend": str(friend or "").strip(),
                 "chunks": chunks,
             }
             docs = self._data.setdefault("documents", [])
@@ -572,8 +602,8 @@ class KnowledgeBaseManager:
                 raise
             return doc_obj
 
-    def add_text_note(self, title, content, chunk_size=None, chunk_overlap=None):
-        """直接在控制中心新建纯文本知识笔记并入库"""
+    def add_text_note(self, title, content, chunk_size=None, chunk_overlap=None, friend=""):
+        """直接在控制中心新建纯文本知识笔记并入库；friend 非空表示归属指定好友模块"""
         title = (title or "").strip() or f"自定义笔记_{time.strftime('%m%d_%H%M')}"
         # 清理文件名非法字符
         safe_title = re.sub(r'[\\/:*?"<>|]+', "_", title)
@@ -606,6 +636,7 @@ class KnowledgeBaseManager:
                 "char_count": len(text),
                 "chunk_count": len(chunks),
                 "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "friend": str(friend or "").strip(),
                 "chunks": chunks,
             }
             docs = self._data.setdefault("documents", [])
@@ -622,6 +653,225 @@ class KnowledgeBaseManager:
                         pass
                 raise
             return doc_obj
+
+    # -------------------------------------------------------------------------
+    # 受管档案文档：我的档案 / 联系人档案（结构化元数据 + 可读正文）
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _key_equal(a, b):
+        sa = str(a or "").strip()
+        sb = str(b or "").strip()
+        return bool(sa and sb) and (sa == sb or sa.lower() == sb.lower())
+
+    @staticmethod
+    def _safe_doc_title(prefix, name):
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", str(name or "").strip() or "未命名")
+        return f"{prefix}-{safe_name}.txt"
+
+    def is_managed_profile_doc(self, doc):
+        return isinstance(doc, dict) and doc.get("managed_kind") in MANAGED_PROFILE_KINDS
+
+    def _upsert_managed_profile(
+        self, kind, title_prefix, key_field, key_value, profile, body, friend=""
+    ):
+        key_value = str(key_value or "").strip()
+        if not key_value:
+            raise ValueError("档案名称不能为空。")
+        text = normalize_text(body)
+        if not text:
+            raise ValueError("档案正文不能为空。")
+        with _LOCK:
+            self._load_if_needed()
+            self._ensure_dirs()
+            docs = self._data.setdefault("documents", [])
+            target = None
+            for d in docs:
+                if d.get("managed_kind") == kind and self._key_equal(d.get(key_field), key_value):
+                    target = d
+                    break
+            cs = int(DEFAULT_KB_CONFIG["chunk_size"])
+            co = int(DEFAULT_KB_CONFIG["chunk_overlap"])
+            chunks = split_text_to_chunks(text, chunk_size=cs, overlap=co)
+            now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+
+            if target is not None:
+                old_state = dict(target)
+                abs_p = self._resolve_safe_stored_path(target.get("stored_path"))
+                if not abs_p:
+                    new_rel = os.path.join("files", f"{target.get('id') or ('kb_' + uuid.uuid4().hex[:8])}.txt")
+                    target["stored_path"] = new_rel
+                    abs_p = self._resolve_safe_stored_path(new_rel)
+                old_file_text = None
+                if abs_p and os.path.exists(abs_p):
+                    try:
+                        with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                            old_file_text = f.read()
+                    except Exception:
+                        old_file_text = None
+                try:
+                    if abs_p:
+                        with open(abs_p, "w", encoding="utf-8") as f:
+                            f.write(text)
+                    target.update({
+                        "name": self._safe_doc_title(title_prefix, key_value),
+                        "ext": ".txt",
+                        "enabled": True,
+                        "char_count": len(text),
+                        "chunk_count": len(chunks),
+                        "updated_at": now_str,
+                        "friend": str(friend or "").strip(),
+                        key_field: key_value,
+                        "profile": profile,
+                        "chunks": chunks,
+                    })
+                    self._save_atomic()
+                    return target
+                except Exception:
+                    target.clear()
+                    target.update(old_state)
+                    if abs_p and old_file_text is not None:
+                        try:
+                            with open(abs_p, "w", encoding="utf-8") as f:
+                                f.write(old_file_text)
+                        except Exception:
+                            pass
+                    raise
+
+            doc_id = f"kb_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            stored_rel = os.path.join("files", f"{doc_id}.txt")
+            stored_abs = os.path.join(self.kb_dir, stored_rel)
+            with open(stored_abs, "w", encoding="utf-8") as f:
+                f.write(text)
+            doc_obj = {
+                "id": doc_id,
+                "name": self._safe_doc_title(title_prefix, key_value),
+                "ext": ".txt",
+                "stored_path": stored_rel,
+                "enabled": True,
+                "char_count": len(text),
+                "chunk_count": len(chunks),
+                "added_at": now_str,
+                "updated_at": now_str,
+                "friend": str(friend or "").strip(),
+                "managed_kind": kind,
+                key_field: key_value,
+                "profile": profile,
+                "chunks": chunks,
+            }
+            docs.append(doc_obj)
+            try:
+                self._save_atomic()
+            except Exception:
+                if doc_obj in docs:
+                    docs.remove(doc_obj)
+                if os.path.exists(stored_abs):
+                    try:
+                        os.remove(stored_abs)
+                    except Exception:
+                        pass
+                raise
+            return doc_obj
+
+    def upsert_self_profile(self, name, profile):
+        clean = (
+            _prompt_builder.sanitize_self_profile(profile)
+            if _prompt_builder is not None
+            else dict(profile or {})
+        )
+        if not str(clean.get("prompt") or "").strip():
+            raise ValueError("我的档案 Prompt 不能为空。")
+        body = (
+            _prompt_builder.self_profile_to_markdown(name, clean)
+            if _prompt_builder is not None
+            else str(clean.get("prompt") or "")
+        )
+        return self._upsert_managed_profile(
+            MANAGED_SELF_PROFILE, "我的档案", "profile_name", name, clean, body, friend=""
+        )
+
+    def list_self_profiles(self):
+        self._load_if_needed()
+        out = {}
+        with _LOCK:
+            for d in self._data.get("documents", []):
+                if d.get("managed_kind") != MANAGED_SELF_PROFILE:
+                    continue
+                name = str(d.get("profile_name") or "").strip()
+                if not name:
+                    continue
+                prof = d.get("profile") if isinstance(d.get("profile"), dict) else {}
+                out[name] = (
+                    _prompt_builder.sanitize_self_profile(prof)
+                    if _prompt_builder is not None
+                    else prof
+                )
+        return out
+
+    def get_self_profile(self, name):
+        for k, v in self.list_self_profiles().items():
+            if self._key_equal(k, name):
+                return v
+        return None
+
+    def delete_self_profile(self, name):
+        with _LOCK:
+            self._load_if_needed()
+            for d in list(self._data.get("documents", [])):
+                if d.get("managed_kind") == MANAGED_SELF_PROFILE and self._key_equal(
+                    d.get("profile_name"), name
+                ):
+                    return self.delete_document(d.get("id"))
+        return False
+
+    def upsert_contact_profile(self, contact, profile):
+        clean = (
+            _prompt_builder.sanitize_contact_profile(profile)
+            if _prompt_builder is not None
+            else dict(profile or {})
+        )
+        body = (
+            _prompt_builder.contact_profile_to_markdown(contact, clean)
+            if _prompt_builder is not None
+            else str(clean.get("persona") or "")
+        )
+        return self._upsert_managed_profile(
+            MANAGED_CONTACT_PROFILE, "联系人档案", "profile_contact", contact, clean, body,
+            friend=str(contact or "").strip(),
+        )
+
+    def list_contact_profiles(self):
+        self._load_if_needed()
+        out = {}
+        with _LOCK:
+            for d in self._data.get("documents", []):
+                if d.get("managed_kind") != MANAGED_CONTACT_PROFILE:
+                    continue
+                contact = str(d.get("profile_contact") or "").strip()
+                if not contact:
+                    continue
+                prof = d.get("profile") if isinstance(d.get("profile"), dict) else {}
+                out[contact] = (
+                    _prompt_builder.sanitize_contact_profile(prof)
+                    if _prompt_builder is not None
+                    else prof
+                )
+        return out
+
+    def get_contact_profile(self, contact):
+        for k, v in self.list_contact_profiles().items():
+            if self._key_equal(k, contact):
+                return v
+        return None
+
+    def delete_contact_profile(self, contact):
+        with _LOCK:
+            self._load_if_needed()
+            for d in list(self._data.get("documents", [])):
+                if d.get("managed_kind") == MANAGED_CONTACT_PROFILE and self._key_equal(
+                    d.get("profile_contact"), contact
+                ):
+                    return self.delete_document(d.get("id"))
+        return False
 
     def toggle_document(self, doc_id, enabled=None):
         with _LOCK:
@@ -671,7 +921,7 @@ class KnowledgeBaseManager:
     # -------------------------------------------------------------------------
     # 双模式检索核心 (小文档直通 + 大文档 BM25)
     # -------------------------------------------------------------------------
-    def retrieve(self, query, cfg=None):
+    def retrieve(self, query, cfg=None, sender=None):
         t0 = time.perf_counter()
         self._load_if_needed()
 
@@ -709,7 +959,18 @@ class KnowledgeBaseManager:
             min_score = DEFAULT_KB_CONFIG["min_score"]
 
         with _LOCK:
-            enabled_docs = [d for d in self._data.get("documents", []) if d.get("enabled", True)]
+            sender_norm = str(sender or "").strip()
+            enabled_docs = []
+            for d in self._data.get("documents", []):
+                if not d.get("enabled", True):
+                    continue
+                if d.get("managed_kind") in MANAGED_PROFILE_KINDS:
+                    continue
+                f = str(d.get("friend") or "").strip()
+                # 好友专属笔记只对绑定好友生效，通用文档对所有好友生效
+                if sender_norm and f and not _friend_matches(f, sender_norm):
+                    continue
+                enabled_docs.append(d)
             if not enabled_docs:
                 return {
                     "mode": "empty",
@@ -765,7 +1026,12 @@ class KnowledgeBaseManager:
                 }
 
             self._rebuild_bm25_if_needed()
-            N = len(self._bm25_chunks)
+            allowed_ids = {d.get("id") for d in enabled_docs}
+            cand_chunks = [
+                ch for ch in self._bm25_chunks
+                if not sender_norm or ch.get("doc_id") in allowed_ids
+            ]
+            N = len(cand_chunks)
             if N == 0:
                 return {
                     "mode": "empty",
@@ -778,13 +1044,13 @@ class KnowledgeBaseManager:
 
             k1 = 1.5
             b = 0.75
-            avgdl = self._bm25_avgdl or 1.0
+            avgdl = (sum(ch["len"] for ch in cand_chunks) / N) if N else 1.0
             q_unique = list(dict.fromkeys(q_tokens))
             # 抽取长度 >= 2 的有效词作为精确子串加分项
             exact_terms = [t for t in q_unique if len(t) >= 2]
 
             scored = []
-            for ch in self._bm25_chunks:
+            for ch in cand_chunks:
                 tf = ch["tf"]
                 dl = ch["len"]
                 score = 0.0
@@ -891,8 +1157,8 @@ def get_manager():
     return _DEFAULT_MANAGER
 
 
-def retrieve_for_query(query, cfg=None):
-    return _DEFAULT_MANAGER.retrieve(query, cfg=cfg)
+def retrieve_for_query(query, cfg=None, sender=None):
+    return _DEFAULT_MANAGER.retrieve(query, cfg=cfg, sender=sender)
 
 
 def build_kb_prompt_block(kb_result):
