@@ -103,8 +103,40 @@ class ContactProfileIn(BaseModel):
     profile: dict = {}
 
 
+class CustomReplyIn(BaseModel):
+    name: str
+    content: str = ""
+    enabled: bool = True
+
+
+class CustomReplyToggleIn(BaseModel):
+    name: str
+    enabled: bool
+
+
+class CustomReplyPreviewIn(BaseModel):
+    message: str = ""
+    sender: str = ""
+    history: str = ""
+
+
 class ModeIn(BaseModel):
     enabled: bool
+
+
+class WhitelistConfigIn(BaseModel):
+    name: str
+    kind: str = ""
+    username: str = ""
+    my_persona: str = ""
+    custom_replies: list[str] = []
+    member_profiles: list[str] = []
+
+
+class WhitelistAddIn(BaseModel):
+    name: str
+    kind: str = ""
+    username: str = ""
 
 
 class ListItemIn(BaseModel):
@@ -262,6 +294,21 @@ def whitelist_mode(body: ModeIn):
     return _run(_svc().set_whitelist_mode, body.enabled)
 
 
+@app.get("/api/whitelist/candidates")
+def whitelist_candidates():
+    return _run(_svc().wechat_candidates)
+
+
+@app.post("/api/whitelist/config")
+def whitelist_config_save(body: WhitelistConfigIn):
+    return _run(_svc().save_whitelist_config, body.model_dump())
+
+
+@app.post("/api/whitelist/add")
+def whitelist_target_add(body: WhitelistAddIn):
+    return _run(_svc().add_whitelist_target, body.name, body.kind, body.username)
+
+
 @app.post("/api/lists/{kind}/add")
 def lists_add(kind: str, body: ListItemIn):
     if kind not in ("whitelist", "blacklist"):
@@ -304,6 +351,31 @@ def contact_profile_save(body: ContactProfileIn):
 @app.delete("/api/profiles/contact/{contact}")
 def contact_profile_delete(contact: str):
     return _run(_svc().delete_contact_profile, contact)
+
+
+@app.get("/api/custom-replies")
+def custom_replies_get():
+    return _run(_svc().custom_replies_payload)
+
+
+@app.post("/api/custom-replies")
+def custom_reply_save(body: CustomReplyIn):
+    return _run(_svc().upsert_custom_reply, body.name, body.content, body.enabled)
+
+
+@app.delete("/api/custom-replies/{name}")
+def custom_reply_delete(name: str):
+    return _run(_svc().delete_custom_reply, name)
+
+
+@app.post("/api/custom-replies/toggle")
+def custom_reply_toggle(body: CustomReplyToggleIn):
+    return _run(_svc().toggle_custom_reply, body.name, body.enabled)
+
+
+@app.post("/api/custom-replies/preview")
+def custom_reply_preview(body: CustomReplyPreviewIn):
+    return _run(_svc().preview_custom_reply, body.message, body.sender, body.history)
 
 
 @app.get("/api/analyze")

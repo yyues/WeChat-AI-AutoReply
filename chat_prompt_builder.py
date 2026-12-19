@@ -360,10 +360,51 @@ def resolve_self_profile(cfg, self_profiles_map, contact_profile, fallback_promp
     }
 
 
-def build_chat_prompt(cfg, sender, now_time, contact_profiles_map=None, self_profiles_map=None):
+def lookup_target_config(cfg, sender):
+    """按会话名（好友/群聊备注名）查找白名单绑定的对象配置，缺失返回空字典。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    configs = cfg.get("target_configs")
+    if not isinstance(configs, dict):
+        return {}
+    target = _clean_text(sender)
+    if not target:
+        return {}
+    if isinstance(configs.get(target), dict):
+        return configs[target]
+    target_low = target.lower()
+    for k, v in configs.items():
+        if isinstance(v, dict) and _clean_text(k).lower() == target_low:
+            return v
+    return {}
+
+
+def _normalize_name_list(raw):
+    out, seen = [], set()
+    if isinstance(raw, (list, tuple, set)):
+        iterable = raw
+    elif isinstance(raw, str):
+        iterable = re.split(r"[,，、;；\s]+", raw)
+    else:
+        iterable = []
+    for item in iterable:
+        name = _clean_text(item)
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out
+
+
+def build_chat_prompt(cfg, sender, now_time, contact_profiles_map=None, self_profiles_map=None, target_config=None):
     """返回 (system_prompt, meta) 供后台与沙盒共用。"""
     cfg = cfg if isinstance(cfg, dict) else {}
+    if target_config is None:
+        target_config = lookup_target_config(cfg, sender)
+    target_config = target_config if isinstance(target_config, dict) else {}
     contact_profile, cmeta = resolve_contact_profile(contact_profiles_map or {}, sender)
+    bound_persona = _clean_text(target_config.get("my_persona"))
+    if bound_persona:
+        contact_profile = dict(contact_profile)
+        contact_profile["my_persona"] = bound_persona
     self_profile, smeta = resolve_self_profile(cfg, self_profiles_map or {}, contact_profile)
 
     self_name = smeta.get("self_profile_name") or "默认"
@@ -391,6 +432,34 @@ def build_chat_prompt(cfg, sender, now_time, contact_profiles_map=None, self_pro
         parts.append(
             "【事实规则】：档案没写的事不编造，不确定就顺口打太极或说稍后确认；关键事件只在自然相关时提及，不强行回忆。"
         )
+
+    # 群聊场景：注入该群绑定的其他好友（群成员）联系人档案，帮助 AI 区分群内成员与各自动态
+    member_profile_names = _normalize_name_list(target_config.get("member_profiles"))
+    member_blocks = []
+    included_members = []
+    sender_clean = _clean_text(sender)
+    for member_name in member_profile_names:
+        if member_name.lower() == sender_clean.lower():
+            continue
+        raw_member, _member_key = _lookup_profile(contact_profiles_map or {}, member_name)
+        if not isinstance(raw_member, dict):
+            continue
+        m_prof = sanitize_contact_profile(raw_member)
+        m_content = _clean_text(m_prof.get("content"))
+        if not m_content or m_content == "（未填写）":
+            continue
+        if len(m_content) > 1000:
+            m_content = m_content[:1000].rstrip() + "…（已截断）"
+        member_blocks.append(f"--- 成员「{member_name}」---\n{m_content}")
+        included_members.append(member_name)
+    if member_blocks:
+        parts.append(
+            "【群成员档案（本群其他好友信息，事实参考）】：\n"
+            "当前群聊中涉及的其他好友档案如下，请据此区分群内各人的身份、称呼与最近提到的事；"
+            "只在对话自然相关时引用，不逐条复述，也不要把某个成员的事安到别人头上。\n"
+            + "\n".join(member_blocks)
+        )
+
     parts.append(OUTPUT_RULE)
 
     meta = {
@@ -404,6 +473,8 @@ def build_chat_prompt(cfg, sender, now_time, contact_profiles_map=None, self_pro
         "has_profile": bool(cmeta.get("has_profile")),
         "event_count": int(cmeta.get("event_count") or 0),
         "skills": list(contact_profile.get("skills") or []),
+        "bound_persona": bound_persona,
+        "member_profiles": included_members,
     }
     return "\n".join(parts), meta
 
@@ -543,3 +614,275 @@ def merge_profile_analysis(existing, ai_data):
     added = sum(1 for ev in merged["events"] if _event_norm_key(ev) not in old_keys)
     updated = merged != old
     return merged, added, updated
+
+
+# =============================================================================
+# 自定义回复规则（用 Markdown 文档维护的预期输出）
+# =============================================================================
+CUSTOM_REPLY_MAX_RULES = 3
+CUSTOM_REPLY_MAX_CHARS = 2200
+CUSTOM_REPLY_RULE_MAX_CHARS = 1400
+
+CUSTOM_REPLY_TEMPLATES = {
+    "工作沟通": """# 工作沟通
+
+## 适用场景
+同事、客户或合作伙伴询问工作进度、会议安排、文档交付等事务。
+
+## 触发关键词
+工作, 项目, 进度, 会议, 方案, 汇报, 交付, 需求, 对接, 排期
+
+## 预期回复
+- 语气专业但不僵硬，先给明确结论，再补充时间节点或下一步动作
+- 不确定的交付时间不要瞎承诺，可以说“我看一下，晚点准确回你”
+- 示例：收到，我这边今天下班前把最新进度同步给你。
+
+## 禁止事项
+- 不要用客服腔，不要分点罗列
+- 不要承诺做不到的时间或结果
+""",
+    "朋友闲聊": """# 朋友闲聊
+
+## 适用场景
+朋友日常问候、闲聊、分享近况或情绪倾诉。
+
+## 触发关键词
+在吗, 干嘛, 最近怎么样, 忙啥, 吃了吗, 睡了, 哈哈
+
+## 预期回复
+- 像熟人随口回微信，1~2 句短话，顺着对方的话茬接下去
+- 结合最近聊天里真实提过的事情自然延展，不空泛地说“挺好的”
+- 示例：刚忙完，你呢？上次说的那事后来咋样了？
+
+## 禁止事项
+- 不要客服腔、不要长篇大论
+- 不要编造没发生过的经历
+""",
+    "临时邀约": """# 临时邀约
+
+## 适用场景
+对方临时约吃饭、出去玩、帮忙或发起视频/语音通话。
+
+## 触发关键词
+约, 一起, 吃饭, 出去, 有空吗, 来不来, 喝酒, 逛街, 打电话, 开黑
+
+## 预期回复
+- 先给态度（愿意/不方便），再补一句具体原因或替代时间
+- 不方便时委婉拒绝，留出下次的余地
+- 示例：今天有点赶不上，改天我请你吃饭补上？
+
+## 禁止事项
+- 不要含糊拖着不给准话
+- 不要生硬拒绝显得疏远
+""",
+}
+
+
+def sanitize_custom_reply(raw):
+    src = raw if isinstance(raw, dict) else {}
+    return {"content": _normalize_markdown(src.get("content"))}
+
+
+def _is_custom_keyword_section(title):
+    t = re.sub(r"\s+", "", str(title or "")).lower()
+    if not t:
+        return False
+    return any(h in t for h in ("关键词", "触发", "匹配词", "keyword", "trigger"))
+
+
+def _split_custom_keywords(lines):
+    out, seen = [], set()
+    for raw in lines or []:
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        line = re.sub(r"^[-*+]\s+", "", line).strip()
+        line = re.sub(r"^\d+[.、)]\s*", "", line).strip()
+        if not line:
+            continue
+        for part in re.split(r"[,，、;；|｜\s]+", line):
+            kw = part.strip().strip("`\"'“”‘’【】[]()（）").strip()
+            if kw and kw not in seen:
+                seen.add(kw)
+                out.append(kw)
+    return out
+
+
+def parse_custom_reply(raw):
+    """解析自定义回复 Markdown 文档，提取触发关键词（无关键词视为常驻规则）。"""
+    src = raw if isinstance(raw, dict) else ({"content": raw} if isinstance(raw, str) else {})
+    content = _normalize_markdown(src.get("content"))
+    keywords = []
+    if content:
+        _, sections = _parse_markdown_sections(content)
+        for sec in sections:
+            if _is_custom_keyword_section(sec.get("title")):
+                keywords.extend(_split_custom_keywords(sec.get("body_lines")))
+        # 兼容行内写法：触发关键词：工作、项目、进度
+        for line in content.split("\n"):
+            m = re.match(
+                r"^\s*(?:[-*+]\s*)?(?:触发关键词|关键词|触发词|keywords?)\s*[:：]\s*(.+)$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if m:
+                keywords.extend(_split_custom_keywords([m.group(1)]))
+    deduped, seen = [], set()
+    for kw in keywords:
+        if kw and kw not in seen:
+            seen.add(kw)
+            deduped.append(kw)
+    return {"content": content, "keywords": deduped, "always": len(deduped) == 0}
+
+
+def _normalize_custom_rules(rules):
+    items = []
+    if isinstance(rules, dict):
+        for name, r in rules.items():
+            d = dict(r) if isinstance(r, dict) else {"content": r}
+            d["name"] = _clean_text(d.get("name")) or _clean_text(name)
+            items.append(d)
+    elif isinstance(rules, (list, tuple)):
+        for r in rules:
+            if isinstance(r, dict):
+                items.append(dict(r))
+    return items
+
+
+def match_custom_replies(rules, message, sender="", chat_history_text="", max_rules=CUSTOM_REPLY_MAX_RULES):
+    """按当前消息 / 最近聊天记录 / 发送者匹配已启用的规则，返回 (selected, meta_items)。"""
+    msg = str(message or "").lower()
+    hist = str(chat_history_text or "").lower()
+    sender_l = str(sender or "").strip().lower()
+    matched = []
+    always_on = []
+    for order, raw in enumerate(_normalize_custom_rules(rules)):
+        if not raw.get("enabled", True):
+            continue
+        parsed = parse_custom_reply(raw)
+        content = parsed["content"]
+        if not content:
+            continue
+        name = _clean_text(raw.get("name")) or "未命名规则"
+        keywords = parsed["keywords"]
+        item = {
+            "name": name,
+            "content": content,
+            "keywords": keywords,
+            "hit_keywords": [],
+            "score": 0.0,
+            "always": parsed["always"],
+            "order": order,
+        }
+        if parsed["always"]:
+            always_on.append(item)
+            continue
+        score = 0.0
+        hits = []
+        for kw in keywords:
+            k = kw.lower()
+            if not k:
+                continue
+            weight = max(1.0, min(len(kw), 6) * 0.5)
+            if msg and k in msg:
+                score += 8.0 + weight
+                hits.append(kw)
+            elif hist and k in hist:
+                score += 3.0 + weight * 0.5
+                hits.append(kw)
+            elif sender_l and k == sender_l:
+                score += 4.0
+                hits.append(kw)
+        name_l = name.lower()
+        if score <= 0 and name_l != "未命名规则":
+            if msg and name_l in msg:
+                score += 5.0
+            elif hist and name_l in hist:
+                score += 2.0
+        if score > 0:
+            item["score"] = round(score, 2)
+            item["hit_keywords"] = hits
+            matched.append(item)
+
+    matched.sort(key=lambda x: (-x["score"], x["order"]))
+    selected = []
+    if always_on:
+        selected.extend(matched[: max(0, max_rules - 1)])
+        if len(selected) < max_rules:
+            selected.append(always_on[0])
+    else:
+        selected.extend(matched[:max_rules])
+    return selected
+
+
+def build_custom_reply_prompt(
+    rules,
+    message,
+    sender="",
+    chat_history_text="",
+    max_rules=CUSTOM_REPLY_MAX_RULES,
+    max_chars=CUSTOM_REPLY_MAX_CHARS,
+    target_config=None,
+):
+    """返回 (规则 Prompt 段落, meta)。未命中任何规则时返回空字符串与空 meta。
+
+    target_config 为白名单对象绑定的配置：若绑定了 custom_replies（非空），
+    则只在绑定的规则中匹配；未绑定则使用全部已启用规则（兼容全局生效）。
+    """
+    bound = target_config if isinstance(target_config, dict) else {}
+    bound_names = _normalize_name_list(bound.get("custom_replies"))
+    bound_only = bool(bound_names)
+    if bound_only:
+        allowed = {n.lower() for n in bound_names}
+        if isinstance(rules, dict):
+            rules = {k: v for k, v in rules.items() if _clean_text(k).lower() in allowed}
+        else:
+            rules = [
+                r
+                for r in _normalize_custom_rules(rules)
+                if (_clean_text(r.get("name")) or "").lower() in allowed
+            ]
+    selected = match_custom_replies(
+        rules, message, sender=sender, chat_history_text=chat_history_text, max_rules=max_rules
+    )
+    if not selected:
+        return "", {"matched": [], "total_chars": 0, "bound_only": bound_only, "bound_names": bound_names}
+
+    parts = [
+        "【自定义回复规则（主人预设的预期输出，命中后必须遵守）】",
+        "主人已按聊天场景写好预期回复要求。请先结合当前消息与最近聊天记录判断对话场景："
+        "命中规则时，回复的语气、立场、要点、长度与示例必须贴合规则设定，优先级高于通用风格；"
+        "未命中的规则不要生搬硬套，规则没写的事不要编造。"
+        "回复前先想一下最近聊天里真实提过的事情与关系脉络，自然接上具体细节，避免空泛的万能回复。"
+        "规则仅供你内部参考，严禁向对方提及“规则/配置/预期输出”等字样。",
+    ]
+    meta_items = []
+    used_chars = 0
+    for item in selected:
+        content = item["content"].strip()
+        if len(content) > CUSTOM_REPLY_RULE_MAX_CHARS:
+            content = content[:CUSTOM_REPLY_RULE_MAX_CHARS].rstrip() + "\n…（规则过长已截断）"
+        if item["hit_keywords"]:
+            tag = "命中关键词：" + "、".join(item["hit_keywords"])
+        else:
+            tag = "常驻规则（未设置触发关键词）"
+        block = f"--- 规则「{item['name']}」（{tag}）---\n{content}\n--- 规则结束 ---"
+        if used_chars + len(block) > max_chars and meta_items:
+            break
+        if len(block) > max_chars:
+            block = block[:max_chars].rstrip() + "…"
+        parts.append(block)
+        used_chars += len(block)
+        meta_items.append({
+            "name": item["name"],
+            "score": item["score"],
+            "hit_keywords": list(item["hit_keywords"]),
+            "always": bool(item["always"]),
+        })
+    parts.append(OUTPUT_RULE)
+    return "\n".join(parts), {
+        "matched": meta_items,
+        "total_chars": used_chars,
+        "bound_only": bound_only,
+        "bound_names": bound_names,
+    }

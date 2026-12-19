@@ -24,6 +24,7 @@ import {
   EyeOutlined,
   FolderOpenOutlined,
   IdcardOutlined,
+  MessageOutlined,
   SaveOutlined,
   SearchOutlined,
   SyncOutlined,
@@ -35,12 +36,17 @@ import type { ActionResult, KbDoc, KbPayload } from '../types'
 
 const TextArea = Input.TextArea
 const INIT_TEST_OUT =
-  '提示：双击上方文档可快速切换「启用/停用」；也可在【AI 仿真测试沙盒】直接测试结合知识库后的真实回复效果。'
+  '提示：每行末尾提供「启用/停用」「预览」「删除」操作；也可在【AI 仿真测试沙盒】直接测试结合知识库后的真实回复效果。'
+
+function managedDocHint(kind: string): string {
+  return kind === 'custom_reply'
+    ? '自定义回复规则由「设置 → 自定义回复」自动维护，请到该页编辑、启停或删除。'
+    : '我的档案 / 联系人档案由「聊天 Prompt」自动维护，请到该页编辑或删除。'
+}
 
 export default function KnowledgeBasePage() {
   const { message, notification, modal } = AntdApp.useApp()
   const [data, setData] = useState<KbPayload | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
   const [noteForm] = Form.useForm()
@@ -61,14 +67,10 @@ export default function KnowledgeBasePage() {
     setMaxChars(payload.config.max_context_chars)
   }
 
-  async function refresh(preserveId?: string | null) {
+  async function refresh() {
     try {
       const payload = await get<KbPayload>('/api/kb')
       applyPayload(payload)
-      if (preserveId !== undefined) {
-        const exists = payload.docs.some((d) => d.id === preserveId)
-        setSelectedId(exists ? preserveId : null)
-      }
     } catch (e) {
       notification.error({ message: '加载失败', description: errorText(e), placement: 'topRight' })
     }
@@ -77,8 +79,6 @@ export default function KnowledgeBasePage() {
   useEffect(() => {
     refresh()
   }, [])
-
-  const selectedDoc = data?.docs.find((d) => d.id === selectedId) || null
 
   async function toggleEnabled(checked: boolean) {
     setTogglingEnabled(true)
@@ -167,55 +167,42 @@ export default function KnowledgeBasePage() {
     }
   }
 
-  async function toggleDoc(doc?: KbDoc) {
-    const target = doc || selectedDoc
-    if (!target) {
-      message.info('请先在列表中选中一份文档。')
-      return
-    }
+  async function toggleDoc(target: KbDoc) {
     if (target.managed_kind) {
       notification.warning({
-        message: '受管档案',
-        description: '我的档案 / 联系人档案由「聊天 Prompt」自动维护，请到该页编辑或删除。',
+        message: '受管文档',
+        description: managedDocHint(target.managed_kind),
         placement: 'topRight',
       })
       return
     }
     try {
       await post('/api/kb/toggle', { id: target.id })
-      await refresh(target.id)
+      await refresh()
     } catch (e) {
       notification.error({ message: '操作失败', description: errorText(e), placement: 'topRight' })
     }
   }
 
-  async function previewSelected() {
-    if (!selectedDoc) {
-      message.info('请先选中要预览的文档。')
-      return
-    }
+  async function previewDocById(target: KbDoc) {
     try {
-      const doc = await get<KbDoc>(`/api/kb/doc/${encodeURIComponent(selectedDoc.id)}`)
-      setPreviewDoc({ ...selectedDoc, ...doc })
+      const doc = await get<KbDoc>(`/api/kb/doc/${encodeURIComponent(target.id)}`)
+      setPreviewDoc({ ...target, ...doc })
     } catch (e) {
       notification.error({ message: '预览失败', description: errorText(e), placement: 'topRight' })
     }
   }
 
-  function deleteSelected() {
-    if (!selectedDoc) {
-      message.info('请先选中要删除的文档。')
-      return
-    }
-    if (selectedDoc.managed_kind) {
+  function deleteDoc(target: KbDoc) {
+    if (target.managed_kind) {
       notification.warning({
-        message: '受管档案',
-        description: '我的档案 / 联系人档案由「聊天 Prompt」自动维护，请到该页编辑或删除。',
+        message: '受管文档',
+        description: managedDocHint(target.managed_kind),
         placement: 'topRight',
       })
       return
     }
-    const docName = selectedDoc.name
+    const docName = target.name
     modal.confirm({
       title: '确认删除',
       content: `确定要从知识库中删除【${docName}】吗？（不会影响您电脑原位置的源文件）`,
@@ -223,10 +210,9 @@ export default function KnowledgeBasePage() {
       cancelText: '取消',
       onOk: async () => {
         try {
-          await post('/api/kb/delete', { id: selectedDoc.id })
+          await post('/api/kb/delete', { id: target.id })
           message.info(`已删除：知识库文档【${docName}】已移除。`)
-          setSelectedId(null)
-          await refresh(null)
+          await refresh()
         } catch (e) {
           notification.error({ message: '删除失败', description: errorText(e), placement: 'topRight' })
         }
@@ -272,7 +258,9 @@ export default function KnowledgeBasePage() {
       width: 110,
       align: 'center',
       render: (_, doc) =>
-        doc.managed_kind ? (
+        doc.managed_kind === 'custom_reply' ? (
+          <Tag icon={<MessageOutlined />}>规则</Tag>
+        ) : doc.managed_kind ? (
           <Tag icon={<IdcardOutlined />}>档案</Tag>
         ) : doc.enabled ? (
           <Tag color="success">启用</Tag>
@@ -292,6 +280,38 @@ export default function KnowledgeBasePage() {
     { title: '字数', dataIndex: 'char_count', width: 90, align: 'right' },
     { title: '切片数', dataIndex: 'chunk_count', width: 90, align: 'right' },
     { title: '导入时间', dataIndex: 'added_at', width: 170, align: 'center' },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 210,
+      align: 'center',
+      render: (_, doc) => (
+        <Space size={4}>
+          <Button
+            type="link"
+            size="small"
+            icon={<SyncOutlined />}
+            disabled={!!doc.managed_kind}
+            onClick={() => toggleDoc(doc)}
+          >
+            {doc.enabled ? '停用' : '启用'}
+          </Button>
+          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => previewDocById(doc)}>
+            预览
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            danger
+            icon={<DeleteOutlined />}
+            disabled={!!doc.managed_kind}
+            onClick={() => deleteDoc(doc)}
+          >
+            删除
+          </Button>
+        </Space>
+      ),
+    },
   ]
 
   const fmtTxt = data?.pdf_supported
@@ -347,15 +367,6 @@ export default function KnowledgeBasePage() {
             <Button icon={<EditOutlined />} onClick={openNewNote}>
               新建笔记
             </Button>
-            <Button icon={<SyncOutlined />} onClick={() => toggleDoc()}>
-              启用 / 停用
-            </Button>
-            <Button icon={<EyeOutlined />} onClick={previewSelected}>
-              预览内容
-            </Button>
-            <Button danger icon={<DeleteOutlined />} onClick={deleteSelected}>
-              删除选中
-            </Button>
             <div style={{ flex: 1 }} />
             <Button icon={<FolderOpenOutlined />} onClick={openFolder}>
               打开目录
@@ -367,14 +378,8 @@ export default function KnowledgeBasePage() {
             columns={columns}
             dataSource={data?.docs || []}
             pagination={false}
-            scroll={{ y: 300 }}
-            rowSelection={{
-              type: 'radio',
-              selectedRowKeys: selectedId ? [selectedId] : [],
-              onChange: (keys) => setSelectedId((keys[0] as string) || null),
-            }}
+            scroll={{ y: 300, x: 'max-content' }}
             onRow={(record) => ({
-              onClick: () => setSelectedId(record.id),
               onDoubleClick: () => toggleDoc(record),
             })}
             locale={{

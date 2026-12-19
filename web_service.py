@@ -663,6 +663,44 @@ def _safe_float(val, default: float, min_v: float | None = None, max_v: float | 
     return out
 
 
+def _clean_name_list(raw):
+    out, seen = [], set()
+    if isinstance(raw, (list, tuple, set)):
+        iterable = raw
+    elif isinstance(raw, str):
+        iterable = re.split(r"[,，、;；\s]+", raw)
+    else:
+        iterable = []
+    for item in iterable:
+        name = str(item or "").strip()
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out
+
+
+def _normalize_target_configs(raw) -> dict:
+    """清洗白名单对象绑定配置：{名称: {kind, username, my_persona, custom_replies, member_profiles}}"""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        name = str(k or "").strip()
+        if not name or not isinstance(v, dict):
+            continue
+        kind = str(v.get("kind") or "").strip()
+        if kind not in ("friend", "group"):
+            kind = ""
+        out[name] = {
+            "kind": kind,
+            "username": str(v.get("username") or "").strip(),
+            "my_persona": str(v.get("my_persona") or "").strip(),
+            "custom_replies": _clean_name_list(v.get("custom_replies")),
+            "member_profiles": _clean_name_list(v.get("member_profiles")),
+        }
+    return out
+
+
 def _decode_log_bytes(raw: bytes) -> tuple[str, int]:
     """Decode UTF-8 tail; return text and trimmed trailing bytes count."""
     trim = 0
@@ -768,6 +806,7 @@ class WebService:
             "include_prefix": False,
             "whitelist_mode": True,
             "whitelist": [],
+            "target_configs": {},
             "blacklist": [
                 "微信团队",
                 "文件传输助手",
@@ -847,6 +886,9 @@ class WebService:
                         [w for w in wl if isinstance(w, str)]
                         if isinstance(wl, list)
                         else []
+                    )
+                    default["target_configs"] = _normalize_target_configs(
+                        default.get("target_configs")
                     )
                     bl = default.get("blacklist")
                     default["blacklist"] = (
@@ -1770,7 +1812,228 @@ class WebService:
             "whitelist_mode": bool(c.get("whitelist_mode", True)),
             "whitelist": [w for w in (c.get("whitelist") or []) if isinstance(w, str)],
             "blacklist": [b for b in (c.get("blacklist") or []) if isinstance(b, str)],
+            "target_configs": _normalize_target_configs(c.get("target_configs")),
+            "options": self._list_binding_options(),
         }
+
+    def _list_binding_options(self) -> dict:
+        my_personas, contact_profiles, custom_replies = [], [], []
+        mgr = self._kb_manager()
+        if mgr is not None:
+            try:
+                my_personas = list(mgr.list_self_profiles().keys())
+            except Exception:
+                my_personas = []
+            try:
+                contact_profiles = list(mgr.list_contact_profiles().keys())
+            except Exception:
+                contact_profiles = []
+            try:
+                rules = mgr.list_custom_replies()
+                custom_replies = [
+                    {"name": name, "enabled": bool(rule.get("enabled", True))}
+                    for name, rule in rules.items()
+                ]
+            except Exception:
+                custom_replies = []
+        return {
+            "my_personas": my_personas,
+            "contact_profiles": contact_profiles,
+            "custom_replies": custom_replies,
+        }
+
+    def save_whitelist_config(self, payload: dict) -> dict:
+        data = payload if isinstance(payload, dict) else {}
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise ValueError("白名单对象名称不能为空。")
+        items = self.config_data.get("whitelist")
+        wl = items if isinstance(items, list) else []
+        if name not in wl:
+            raise ValueError(f"【{name}】不在白名单中，请先添加后再配置。")
+        configs = dict(self.config_data.get("target_configs") or {})
+        old_entry = configs.get(name) if isinstance(configs.get(name), dict) else {}
+        kind = str(data.get("kind") or "").strip()
+        if kind not in ("friend", "group"):
+            kind = ""
+        username = (
+            str(data.get("username") or "").strip()
+            if "username" in data and data.get("username") is not None
+            else str(old_entry.get("username") or "").strip()
+        )
+        entry = {
+            "kind": kind,
+            "username": username,
+            "my_persona": str(data.get("my_persona") or "").strip(),
+            "custom_replies": _clean_name_list(data.get("custom_replies")),
+            "member_profiles": _clean_name_list(data.get("member_profiles")),
+        }
+        configs[name] = entry
+        self.config_data["target_configs"] = configs
+        if not self.save_config():
+            if old_entry:
+                configs[name] = old_entry
+            else:
+                configs.pop(name, None)
+            raise ValueError("保存配置失败")
+        persona_txt = entry["my_persona"] or "跟随默认"
+        rules_txt = "、".join(entry["custom_replies"]) if entry["custom_replies"] else "全部已启用规则"
+        members_txt = "、".join(entry["member_profiles"]) if entry["member_profiles"] else "未选择"
+        self._log_operation(
+            "保存白名单对象配置",
+            f"对象={name} | 类型={kind or '未指定'} | 我的档案={persona_txt} | "
+            f"预期回复规则={rules_txt} | 群成员档案={members_txt}",
+        )
+        return self.lists_payload()
+
+    def add_whitelist_target(self, name: str, kind: str = "", username: str = "") -> dict:
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("好友/群聊名称不能为空。")
+        kind = str(kind or "").strip()
+        if kind not in ("friend", "group"):
+            kind = ""
+        username = str(username or "").strip()
+        items = self.config_data.get("whitelist")
+        if not isinstance(items, list):
+            items = []
+            self.config_data["whitelist"] = items
+        added = name not in items
+        if added:
+            items.append(name)
+        configs = dict(self.config_data.get("target_configs") or {})
+        old_entry = configs.get(name) if isinstance(configs.get(name), dict) else {}
+        configs[name] = {
+            "kind": kind or str(old_entry.get("kind") or ""),
+            "username": username or str(old_entry.get("username") or ""),
+            "my_persona": str(old_entry.get("my_persona") or ""),
+            "custom_replies": _clean_name_list(old_entry.get("custom_replies")),
+            "member_profiles": _clean_name_list(old_entry.get("member_profiles")),
+        }
+        self.config_data["target_configs"] = configs
+        if not self.save_config():
+            if added and name in items:
+                items.remove(name)
+            if old_entry:
+                configs[name] = old_entry
+            else:
+                configs.pop(name, None)
+            raise ValueError("保存配置失败")
+        if added or username:
+            type_label = "群聊" if configs[name]["kind"] == "group" else ("好友" if configs[name]["kind"] == "friend" else "对象")
+            self._log_operation(
+                "新增白名单" + type_label,
+                f"{name}" + (f" -> {username}" if username else ""),
+            )
+        return self.lists_payload()
+
+    def wechat_candidates(self) -> dict:
+        """读取本地微信数据库中的好友与群聊列表，供白名单精准添加。"""
+        empty = {"friends": [], "groups": [], "error": ""}
+        if db_engine is None:
+            return {**empty, "error": "微信数据库引擎模块 wechat_db_engine.py 未加载！"}
+        try:
+            db = db_engine.open_wechat_db(dict(self.config_data))
+        except Exception as e:
+            return {**empty, "error": f"打开微信数据库失败，请确认 PC 微信已登录并解锁：{e}"}
+
+        self_wxid = str(getattr(db, "wxid", "") or "").strip()
+        try:
+            nick_map = db.nickname_map() or {}
+        except Exception:
+            nick_map = {}
+        special_users = {
+            "filehelper",
+            "weixin",
+            "newsapp",
+            "fmessage",
+            "floatbottle",
+            "medianote",
+            "qmessage",
+            "qqmail",
+            "tmessage",
+            "notifymessage",
+            "brandservicesessionholder",
+            "brandsessionholder",
+            "officialaccounts",
+        }
+
+        def _is_friend_user(u: str) -> bool:
+            if not u or u.endswith("@chatroom") or u.startswith("gh_") or u in special_users:
+                return False
+            return True
+
+        friends = []
+        seen_users = set()
+        seen_names = set()
+
+        def _add_friend(u, display):
+            u = str(u or "").strip()
+            if not _is_friend_user(u) or u in seen_users:
+                return
+            nm = str(display or "").strip()
+            if not nm or nm == u or nm.startswith("wxid_"):
+                return
+            key = nm.casefold()
+            if key in seen_names:
+                return
+            seen_users.add(u)
+            seen_names.add(key)
+            friends.append({"name": nm, "username": u})
+
+        try:
+            sessions = db.get_sessions(limit=500) or []
+        except Exception:
+            sessions = []
+        for s in sessions:
+            if not isinstance(s, dict):
+                continue
+            u = str(s.get("username") or "").strip()
+            if not u:
+                continue
+            nm = str(nick_map.get(u) or "").strip()
+            if not nm or nm == u:
+                try:
+                    nm = str(db.get_nickname(u) or "").strip()
+                except Exception:
+                    nm = ""
+            _add_friend(u, nm)
+        for u, nm in nick_map.items():
+            _add_friend(u, nm)
+        friends = friends[:1000]
+
+        groups = []
+        try:
+            raw_groups = db.get_groups() or []
+        except Exception:
+            raw_groups = []
+        for g in raw_groups:
+            if not isinstance(g, dict):
+                continue
+            u = str(g.get("username") or "").strip()
+            nm = str(g.get("name") or "").strip()
+            if not u or not nm:
+                continue
+            owner_wxid = str(g.get("owner") or "").strip()
+            members = g.get("members") or []
+            owner_name = ""
+            for m in members:
+                if not isinstance(m, dict):
+                    continue
+                if m.get("is_owner") or (owner_wxid and str(m.get("username") or "").strip() == owner_wxid):
+                    owner_name = str(m.get("remark") or m.get("nick_name") or "").strip()
+                    break
+            if not owner_name and owner_wxid:
+                owner_name = str(nick_map.get(owner_wxid) or "").strip()
+            groups.append({
+                "name": nm,
+                "username": u,
+                "owner": owner_name,
+                "owner_is_self": bool(owner_wxid and self_wxid and owner_wxid == self_wxid),
+                "member_count": int(g.get("member_count") or len(members) or 0),
+            })
+        groups.sort(key=lambda x: (-int(x.get("member_count") or 0), x.get("name") or ""))
+        return {"friends": friends[:1000], "groups": groups[:500], "error": ""}
 
     def set_whitelist_mode(self, enabled: bool) -> dict:
         old_val = bool(self.config_data.get("whitelist_mode", True))
@@ -1809,9 +2072,15 @@ class WebService:
             items = []
             self.config_data[key] = items
         if val in items:
+            removed_config = None
+            configs = self.config_data.get("target_configs")
+            if key == "whitelist" and isinstance(configs, dict) and val in configs:
+                removed_config = configs.pop(val)
             items.remove(val)
             if not self.save_config():
                 items.append(val)
+                if removed_config is not None and isinstance(configs, dict):
+                    configs[val] = removed_config
                 raise ValueError("保存配置失败")
             label = "白名单" if key == "whitelist" else "黑名单"
             self._log_operation(f"删除{label}联系人", val)
@@ -2192,6 +2461,111 @@ class WebService:
         mgr.delete_contact_profile(contact)
         self._log_operation("删除联系人档案", f"联系人={contact}")
         return {"message": f"已移除【{contact}】的联系人档案。"}
+
+    # ------------------------------------------------------------------
+    # Custom reply rules (Markdown expected-output rules via knowledge base)
+    # ------------------------------------------------------------------
+    def custom_replies_payload(self) -> dict:
+        mgr = self._kb_manager()
+        if mgr is None:
+            raise ValueError("知识库核心模块 knowledge_base.py 未加载！")
+        raw_rules = mgr.list_custom_replies()
+        rules = []
+        for name, r in raw_rules.items():
+            content = str(r.get("content") or "")
+            if chat_prompt_builder is not None:
+                parsed = chat_prompt_builder.parse_custom_reply({"content": content})
+                keywords = list(parsed.get("keywords") or [])
+                always = bool(parsed.get("always", len(keywords) == 0))
+            else:
+                keywords = []
+                always = True
+            rules.append({
+                "id": str(r.get("id") or ""),
+                "name": name,
+                "content": content,
+                "enabled": bool(r.get("enabled", True)),
+                "keywords": keywords,
+                "always": always,
+                "char_count": len(content),
+                "updated_at": str(r.get("updated_at") or ""),
+            })
+        templates = (
+            dict(chat_prompt_builder.CUSTOM_REPLY_TEMPLATES)
+            if chat_prompt_builder is not None
+            else {}
+        )
+        return {"rules": rules, "templates": templates}
+
+    def upsert_custom_reply(self, name: str, content: str, enabled: bool = True) -> dict:
+        mgr = self._kb_manager()
+        if mgr is None:
+            raise ValueError("知识库核心模块未加载，无法保存自定义回复规则。")
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("请填写规则名称（如：工作沟通、临时邀约）。")
+        text = str(content or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise ValueError("请填写规则 Markdown 内容（至少包含预期回复要求）。")
+        existed = mgr.get_custom_reply(name) is not None
+        mgr.upsert_custom_reply(name, {"content": text, "enabled": bool(enabled)})
+        self._log_operation(
+            "编辑自定义回复规则" if existed else "新增自定义回复规则",
+            f"规则={name} | 字数={len(text)} | 启用={bool(enabled)}",
+        )
+        verb = "已更新" if existed else "已保存"
+        return {"message": f"自定义回复规则【{name}】已归档到知识库。", "title": verb}
+
+    def delete_custom_reply(self, name: str) -> dict:
+        mgr = self._kb_manager()
+        if mgr is None:
+            raise ValueError("知识库核心模块未加载。")
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("规则名称不能为空。")
+        if not mgr.delete_custom_reply(name):
+            raise ValueError(f"未找到自定义回复规则【{name}】。")
+        self._log_operation("删除自定义回复规则", f"规则={name}")
+        return {"message": f"已删除自定义回复规则【{name}】。"}
+
+    def toggle_custom_reply(self, name: str, enabled: bool) -> dict:
+        mgr = self._kb_manager()
+        if mgr is None:
+            raise ValueError("知识库核心模块未加载。")
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("规则名称不能为空。")
+        new_state = mgr.set_custom_reply_enabled(name, bool(enabled))
+        if new_state is None:
+            raise ValueError(f"未找到自定义回复规则【{name}】。")
+        self._log_operation(
+            "启用自定义回复规则" if new_state else "停用自定义回复规则",
+            f"规则={name}",
+        )
+        return {
+            "message": f"规则【{name}】已{'启用' if new_state else '停用'}。",
+            "enabled": bool(new_state),
+        }
+
+    def preview_custom_reply(self, message: str, sender: str = "", history: str = "") -> dict:
+        mgr = self._kb_manager()
+        if mgr is None:
+            raise ValueError("知识库核心模块 knowledge_base.py 未加载！")
+        if chat_prompt_builder is None:
+            raise ValueError("chat_prompt_builder 模块未加载！")
+        msg = str(message or "").strip()
+        if not msg:
+            raise ValueError("请输入用来测试匹配的消息内容。")
+        rules = mgr.list_custom_replies()
+        target_conf = chat_prompt_builder.lookup_target_config(self.config_data, sender)
+        block, meta = chat_prompt_builder.build_custom_reply_prompt(
+            rules, msg, sender=sender, chat_history_text=history, target_config=target_conf
+        )
+        return {
+            "matched": meta.get("matched", []),
+            "block": block,
+            "bound_only": bool(meta.get("bound_only")),
+        }
 
     # ------------------------------------------------------------------
     # AI chat analysis
@@ -2979,7 +3353,7 @@ class WebService:
         }
         mode_txt = mode_map.get(stats["mode"], stats["mode"])
         managed_note = (
-            f" | 受管档案: {stats.get('managed_docs', 0)} 份(自动注入)"
+            f" | 受管档案/规则: {stats.get('managed_docs', 0)} 份(自动管理)"
             if stats.get("managed_docs")
             else ""
         )
@@ -3269,6 +3643,32 @@ class WebService:
             except Exception as e:
                 kb_status_line = f"检索异常已降级 ({e})"
 
+        custom_status_line = "未配置"
+        if kb_engine is not None and chat_prompt_builder is not None:
+            try:
+                custom_rules = kb_engine.get_manager().list_custom_replies()
+                if custom_rules:
+                    custom_block, custom_meta = chat_prompt_builder.build_custom_reply_prompt(
+                        custom_rules,
+                        msg,
+                        sender=sender,
+                        target_config=chat_prompt_builder.lookup_target_config(cfg_snapshot, sender),
+                    )
+                    matched = custom_meta.get("matched") or []
+                    if custom_block:
+                        prompt += "\n" + custom_block
+                    if matched:
+                        names = "、".join(
+                            (m.get("name") or "未命名")
+                            + (f"[{'/'.join(m.get('hit_keywords') or [])}]" if m.get("hit_keywords") else "[常驻]")
+                            for m in matched
+                        )
+                        custom_status_line = f"命中 {names}"
+                    else:
+                        custom_status_line = "已启用（当前消息未命中规则）"
+            except Exception as e:
+                custom_status_line = f"加载异常已降级 ({e})"
+
         user_content = msg
         img_status_line = ""
         req_timeout = 12
@@ -3340,6 +3740,7 @@ class WebService:
                 result_text = (
                     f"{reply}\n\n"
                     f"[📚 知识库: {kb_status_line}]\n"
+                    f"[🎯 自定义回复: {custom_status_line}]\n"
                     f"[🧩 专属技能: {skill_status_line}]"
                     f"{self_tag}"
                     f"{contact_tag}"
@@ -3349,6 +3750,7 @@ class WebService:
                 self._log_operation(
                     "沙盒测试完成",
                     f"发送者={sender} | 耗时={dur}秒 | 知识库={kb_status_line} | "
+                    f"自定义回复={custom_status_line} | "
                     f"技能={skill_status_line} | 回复={reply[:100]}",
                 )
                 return result_text

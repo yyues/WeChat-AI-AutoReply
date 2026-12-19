@@ -1,6 +1,6 @@
 export type RouteKey = 'home' | 'analyze' | 'whitelist' | 'kb' | 'sandbox' | 'proactive' | 'settings';
 
-export type SettingsTabKey = 'engine' | 'my-profile' | 'contact-profile';
+export type SettingsTabKey = 'engine' | 'my-profile' | 'contact-profile' | 'custom-reply';
 
 export interface Status {
   wx_text: string;
@@ -64,10 +64,78 @@ export interface ProfilesPayload {
   available_skills: string[];
 }
 
+export interface CustomReplyRule {
+  id: string;
+  name: string;
+  content: string;
+  enabled: boolean;
+  keywords: string[];
+  always: boolean;
+  char_count: number;
+  updated_at: string;
+}
+
+export interface CustomReplyPayload {
+  rules: CustomReplyRule[];
+  templates: Record<string, string>;
+}
+
+export interface CustomReplyMatchItem {
+  name: string;
+  score: number;
+  hit_keywords: string[];
+  always: boolean;
+}
+
+export interface CustomReplyPreviewResult {
+  matched: CustomReplyMatchItem[];
+  block: string;
+}
+
+export interface TargetConfig {
+  kind: '' | 'friend' | 'group' | string;
+  username: string;
+  my_persona: string;
+  custom_replies: string[];
+  member_profiles: string[];
+}
+
+export interface CustomReplyOption {
+  name: string;
+  enabled: boolean;
+}
+
+export interface ListBindingOptions {
+  my_personas: string[];
+  contact_profiles: string[];
+  custom_replies: CustomReplyOption[];
+}
+
 export interface ListsPayload {
   whitelist_mode: boolean;
   whitelist: string[];
   blacklist: string[];
+  target_configs: Record<string, TargetConfig>;
+  options: ListBindingOptions;
+}
+
+export interface WechatCandidateFriend {
+  name: string;
+  username: string;
+}
+
+export interface WechatCandidateGroup {
+  name: string;
+  username: string;
+  owner: string;
+  owner_is_self: boolean;
+  member_count: number;
+}
+
+export interface WechatCandidatesPayload {
+  friends: WechatCandidateFriend[];
+  groups: WechatCandidateGroup[];
+  error: string;
 }
 
 export interface AnalyzeRange {

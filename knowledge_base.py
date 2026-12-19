@@ -21,7 +21,10 @@ except Exception:
 
 MANAGED_SELF_PROFILE = "self_profile"
 MANAGED_CONTACT_PROFILE = "contact_profile"
+MANAGED_CUSTOM_REPLY = "custom_reply"
 MANAGED_PROFILE_KINDS = (MANAGED_SELF_PROFILE, MANAGED_CONTACT_PROFILE)
+# 受管内部文档：不参与知识库统计、直通与 BM25 检索（由各自模块直接读取）
+MANAGED_INTERNAL_KINDS = MANAGED_PROFILE_KINDS + (MANAGED_CUSTOM_REPLY,)
 
 # =============================================================================
 # 路径与基础常量 (兼容源码运行与 PyInstaller 打包模式)
@@ -467,7 +470,7 @@ class KnowledgeBaseManager:
         for doc in self._data.get("documents", []):
             if not doc.get("enabled", True):
                 continue
-            if doc.get("managed_kind") in MANAGED_PROFILE_KINDS:
+            if doc.get("managed_kind") in MANAGED_INTERNAL_KINDS:
                 continue
             d_id = doc.get("id", "")
             d_name = doc.get("name", "未命名文档")
@@ -530,10 +533,10 @@ class KnowledgeBaseManager:
         with _LOCK:
             all_docs = self._data.get("documents", [])
             managed_docs = [
-                d for d in all_docs if d.get("managed_kind") in MANAGED_PROFILE_KINDS
+                d for d in all_docs if d.get("managed_kind") in MANAGED_INTERNAL_KINDS
             ]
             docs = [
-                d for d in all_docs if d.get("managed_kind") not in MANAGED_PROFILE_KINDS
+                d for d in all_docs if d.get("managed_kind") not in MANAGED_INTERNAL_KINDS
             ]
             enabled_docs = [d for d in docs if d.get("enabled", True)]
             enabled_chars = sum(int(d.get("char_count", 0)) for d in enabled_docs)
@@ -664,15 +667,15 @@ class KnowledgeBaseManager:
         return bool(sa and sb) and (sa == sb or sa.lower() == sb.lower())
 
     @staticmethod
-    def _safe_doc_title(prefix, name):
+    def _safe_doc_title(prefix, name, ext=".txt"):
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", str(name or "").strip() or "未命名")
-        return f"{prefix}-{safe_name}.txt"
+        return f"{prefix}-{safe_name}{ext or '.txt'}"
 
     def is_managed_profile_doc(self, doc):
         return isinstance(doc, dict) and doc.get("managed_kind") in MANAGED_PROFILE_KINDS
 
     def _upsert_managed_profile(
-        self, kind, title_prefix, key_field, key_value, profile, body, friend=""
+        self, kind, title_prefix, key_field, key_value, profile, body, friend="", ext=".txt", enabled=None
     ):
         key_value = str(key_value or "").strip()
         if not key_value:
@@ -713,9 +716,9 @@ class KnowledgeBaseManager:
                         with open(abs_p, "w", encoding="utf-8") as f:
                             f.write(text)
                     target.update({
-                        "name": self._safe_doc_title(title_prefix, key_value),
-                        "ext": ".txt",
-                        "enabled": True,
+                        "name": self._safe_doc_title(title_prefix, key_value, ext),
+                        "ext": ext or ".txt",
+                        "enabled": bool(old_state.get("enabled", True)) if enabled is None else bool(enabled),
                         "char_count": len(text),
                         "chunk_count": len(chunks),
                         "updated_at": now_str,
@@ -738,16 +741,16 @@ class KnowledgeBaseManager:
                     raise
 
             doc_id = f"kb_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-            stored_rel = os.path.join("files", f"{doc_id}.txt")
+            stored_rel = os.path.join("files", f"{doc_id}{ext or '.txt'}")
             stored_abs = os.path.join(self.kb_dir, stored_rel)
             with open(stored_abs, "w", encoding="utf-8") as f:
                 f.write(text)
             doc_obj = {
                 "id": doc_id,
-                "name": self._safe_doc_title(title_prefix, key_value),
-                "ext": ".txt",
+                "name": self._safe_doc_title(title_prefix, key_value, ext),
+                "ext": ext or ".txt",
                 "stored_path": stored_rel,
-                "enabled": True,
+                "enabled": True if enabled is None else bool(enabled),
                 "char_count": len(text),
                 "chunk_count": len(chunks),
                 "added_at": now_str,
@@ -873,6 +876,81 @@ class KnowledgeBaseManager:
                     return self.delete_document(d.get("id"))
         return False
 
+    # -------------------------------------------------------------------------
+    # 自定义回复规则：Markdown 预期输出文档（不参与知识库检索，由回复流程直接匹配注入）
+    # -------------------------------------------------------------------------
+    def upsert_custom_reply(self, name, rule):
+        clean = (
+            _prompt_builder.sanitize_custom_reply(rule)
+            if _prompt_builder is not None
+            else {"content": str((rule or {}).get("content") or "")}
+        )
+        content = str(clean.get("content") or "").strip()
+        if not content:
+            raise ValueError("自定义回复规则内容不能为空。")
+        enabled = rule.get("enabled") if isinstance(rule, dict) else None
+        return self._upsert_managed_profile(
+            MANAGED_CUSTOM_REPLY,
+            "自定义回复",
+            "rule_name",
+            name,
+            clean,
+            content,
+            friend="",
+            ext=".md",
+            enabled=enabled,
+        )
+
+    def list_custom_replies(self):
+        self._load_if_needed()
+        out = {}
+        with _LOCK:
+            for d in self._data.get("documents", []):
+                if d.get("managed_kind") != MANAGED_CUSTOM_REPLY:
+                    continue
+                name = str(d.get("rule_name") or "").strip()
+                if not name:
+                    continue
+                prof = d.get("profile") if isinstance(d.get("profile"), dict) else {}
+                content = str(prof.get("content") or "")
+                if not content:
+                    content = self._reconstruct_doc_text(d)
+                out[name] = {
+                    "id": str(d.get("id") or ""),
+                    "name": name,
+                    "content": content,
+                    "enabled": bool(d.get("enabled", True)),
+                    "updated_at": d.get("updated_at") or d.get("added_at") or "",
+                    "added_at": d.get("added_at") or "",
+                }
+        return out
+
+    def get_custom_reply(self, name):
+        for k, v in self.list_custom_replies().items():
+            if self._key_equal(k, name):
+                return v
+        return None
+
+    def delete_custom_reply(self, name):
+        with _LOCK:
+            self._load_if_needed()
+            for d in list(self._data.get("documents", [])):
+                if d.get("managed_kind") == MANAGED_CUSTOM_REPLY and self._key_equal(
+                    d.get("rule_name"), name
+                ):
+                    return self.delete_document(d.get("id"))
+        return False
+
+    def set_custom_reply_enabled(self, name, enabled):
+        with _LOCK:
+            self._load_if_needed()
+            for d in self._data.get("documents", []):
+                if d.get("managed_kind") == MANAGED_CUSTOM_REPLY and self._key_equal(
+                    d.get("rule_name"), name
+                ):
+                    return self.toggle_document(d.get("id"), bool(enabled))
+        return None
+
     def toggle_document(self, doc_id, enabled=None):
         with _LOCK:
             self._load_if_needed()
@@ -964,7 +1042,7 @@ class KnowledgeBaseManager:
             for d in self._data.get("documents", []):
                 if not d.get("enabled", True):
                     continue
-                if d.get("managed_kind") in MANAGED_PROFILE_KINDS:
+                if d.get("managed_kind") in MANAGED_INTERNAL_KINDS:
                     continue
                 f = str(d.get("friend") or "").strip()
                 # 好友专属笔记只对绑定好友生效，通用文档对所有好友生效

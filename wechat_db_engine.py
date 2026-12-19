@@ -77,6 +77,26 @@ def _strip_member_count(text):
     return re.sub(r"[\(（]\s*\d+\s*[\)）]\s*$", "", str(text or "").strip()).strip()
 
 
+def _target_config_for(cfg, name):
+    """读取白名单对象（好友/群聊）的绑定配置，缺失返回空字典。"""
+    if not isinstance(cfg, dict):
+        return {}
+    configs = cfg.get("target_configs")
+    if not isinstance(configs, dict):
+        return {}
+    target = str(name or "").strip()
+    if not target:
+        return {}
+    item = configs.get(target)
+    if isinstance(item, dict):
+        return item
+    target_low = target.lower()
+    for k, v in configs.items():
+        if isinstance(v, dict) and str(k or "").strip().lower() == target_low:
+            return v
+    return {}
+
+
 def _clean_group_content(content, sender_username=""):
     text = str(content or "")
     if sender_username:
@@ -512,6 +532,34 @@ class WechatDBEngine:
     def _resolve_contact_candidates(self, entry):
         return resolve_contact_candidates(self.db, entry)
 
+    def _resolve_whitelist_candidates(self, entry, bound_user=""):
+        """优先使用白名单绑定 username 精准消歧，避免同名联系人误匹配。"""
+        base = self._resolve_contact_candidates(entry)
+        bound_user = str(bound_user or "").strip()
+        if not bound_user or self.db is None:
+            return base
+        if bound_user in base:
+            return {bound_user: base[bound_user]}
+        try:
+            hits = self.db.search_contact(bound_user) or []
+        except Exception:
+            hits = []
+        for h in hits:
+            if not isinstance(h, dict):
+                continue
+            if str(h.get("username") or "").strip() == bound_user:
+                remark = str(h.get("remark") or "").strip()
+                nick = str(h.get("nick_name") or "").strip()
+                return {
+                    bound_user: {
+                        "username": bound_user,
+                        "display": remark or nick or entry,
+                        "nick_name": nick,
+                        "remark": remark,
+                    }
+                }
+        return base
+
     def _is_blacklisted_target(self, username, display, canonical=""):
         if username in (self.blacklist_usernames if hasattr(self, "blacklist_usernames") else set()):
             return True
@@ -531,7 +579,9 @@ class WechatDBEngine:
         if whitelist_mode:
             resolved_entries = set()
             for entry in whitelist:
-                cands = self._resolve_contact_candidates(entry)
+                bound_cfg = _target_config_for(cfg, entry)
+                bound_user = str(bound_cfg.get("username") or "").strip()
+                cands = self._resolve_whitelist_candidates(entry, bound_user)
                 if len(cands) > 1:
                     self.log(
                         f"⚠️ [白名单歧义] 【{entry}】匹配到 {len(cands)} 个会话，"
@@ -632,6 +682,11 @@ class WechatDBEngine:
         if whitelist_mode:
             matched_entry = None
             for entry in self._known_whitelist:
+                bound_cfg = _target_config_for(cfg, entry)
+                bound_user = str(bound_cfg.get("username") or "").strip()
+                if bound_user and bound_user == username:
+                    matched_entry = entry
+                    break
                 if _norm_name(display) == _norm_name(entry) or _norm_name(
                     _strip_member_count(display)
                 ) == _norm_name(_strip_member_count(entry)):

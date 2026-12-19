@@ -4,10 +4,12 @@ import {
   ApiOutlined,
   ContactsOutlined,
   IdcardOutlined,
+  MessageOutlined,
 } from '@ant-design/icons'
 import EnginePage from './EnginePage'
 import MyProfilePage from './MyProfilePage'
 import ContactProfilePage from './ContactProfilePage'
+import CustomReplyPage from './CustomReplyPage'
 import type { SettingsTabKey } from '../types'
 
 const SETTINGS_MENU = [
@@ -22,6 +24,7 @@ const SETTINGS_MENU = [
     children: [
       { key: 'my-profile', icon: <IdcardOutlined />, label: '我的档案' },
       { key: 'contact-profile', icon: <ContactsOutlined />, label: '联系人档案' },
+      { key: 'custom-reply', icon: <MessageOutlined />, label: '自定义回复' },
     ],
   },
 ]
@@ -60,6 +63,7 @@ export default function SettingsPage() {
         {tab === 'engine' && <EnginePage />}
         {tab === 'my-profile' && <MyProfilePage />}
         {tab === 'contact-profile' && <ContactProfilePage />}
+        {tab === 'custom-reply' && <CustomReplyPage />}
       </Content>
     </Layout>
   )

@@ -475,6 +475,17 @@ def _load_chat_profiles(cfg):
     return contact_map, self_map
 
 
+def _load_custom_reply_rules(cfg):
+    """从知识库读取用户维护的自定义回复规则（未启用/为空时返回空字典）。"""
+    if kb_engine is None:
+        return {}
+    try:
+        return kb_engine.get_manager().list_custom_replies()
+    except Exception as e:
+        log(f"⚠️ [自定义回复规则读取异常，已降级] {e}")
+        return {}
+
+
 def generate_ai_reply(sender, message_content, images=None, chat_history_text=""):
     global _LAST_GEN_ERROR_KIND, _LAST_NO_KEY_LOG_TS
     _LAST_GEN_ERROR_KIND = None
@@ -542,6 +553,32 @@ def generate_ai_reply(sender, message_content, images=None, chat_history_text=""
     if chat_history_text:
         system_prompt += "\n" + str(chat_history_text).strip()
         log(f"🧠 [真实上下文] 已注入最近聊天记录（{len(str(chat_history_text))} 字）")
+
+    custom_rules = _load_custom_reply_rules(cfg)
+    if custom_rules and chat_prompt_builder is not None:
+        try:
+            target_conf = chat_prompt_builder.lookup_target_config(cfg, sender)
+            rule_block, rule_meta = chat_prompt_builder.build_custom_reply_prompt(
+                custom_rules,
+                message_content,
+                sender=sender,
+                chat_history_text=chat_history_text,
+                target_config=target_conf,
+            )
+            matched = rule_meta.get("matched") or []
+            if rule_block:
+                system_prompt += "\n" + rule_block
+            if matched:
+                desc = "、".join(
+                    (m.get("name") or "未命名")
+                    + (f"[{'/'.join(m.get('hit_keywords') or [])}]" if m.get("hit_keywords") else "[常驻]")
+                    for m in matched
+                )
+                log(f"🎯 [自定义回复] 命中规则: {desc}")
+            else:
+                log("🎯 [自定义回复] 已配置规则但当前消息未命中，按常规回复")
+        except Exception as e:
+            log(f"⚠️ [自定义回复规则注入异常，已跳过] {e}")
 
     oa = cfg.get("openai_api") or {}
     api_base = str(oa.get("api_base") or cfg.get("api_url") or "https://api.xiaomimimo.com/v1").strip().rstrip("/")
