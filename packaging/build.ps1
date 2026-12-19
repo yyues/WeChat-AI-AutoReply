@@ -40,7 +40,7 @@ function Write-StepDone([datetime]$Started) {
 
 
 Write-Host ''
-Write-Host '微信 AI 自动回复 · 一键打包' -ForegroundColor White
+Write-Host '微信 AI 回复助手 · 一键打包' -ForegroundColor White
 Write-Host ("项目目录：{0}" -f $Root)
 Write-Host ("开始时间：{0}" -f $ScriptStart.ToString('yyyy-MM-dd HH:mm:ss'))
 if ($SkipFrontend) { Write-Host '已启用 -SkipFrontend：跳过前端构建' -ForegroundColor Yellow }
@@ -152,7 +152,7 @@ try {
     $TotalMB = ((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
     Write-Host ("  输出目录：{0}" -f $OutDir)
     Write-Host ("  产物体积：{0:N1} MB" -f $TotalMB)
-    Write-Host '  包含：微信AI自动回复.exe、wechat_ai_bot_dev.exe、_internal'
+    Write-Host '  包含：微信AI回复助手.exe、wechat_ai_bot_dev.exe、_internal'
     Write-StepDone $stepStart
 
     $totalSpan = (Get-Date) - $ScriptStart

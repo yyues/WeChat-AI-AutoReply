@@ -117,6 +117,12 @@ class AnalyzeIn(BaseModel):
     prompt: str = ""
 
 
+class AnalyzeBatchIn(BaseModel):
+    friends: list[str] = []
+    time_range: str = "1y"
+    prompt: str = ""
+
+
 class KbConfigIn(BaseModel):
     enabled: Optional[bool] = None
     top_k: Optional[int] = None
@@ -137,6 +143,26 @@ class KbSearchIn(BaseModel):
     enabled: Optional[bool] = None
     top_k: Optional[int] = None
     max_context_chars: Optional[int] = None
+
+
+class ProactiveSettingsIn(BaseModel):
+    enabled: Optional[bool] = None
+    quiet_hours: Optional[list[str]] = None
+
+
+class ProactiveContactIn(BaseModel):
+    name: str
+    plan: dict = {}
+
+
+class ProactiveDraftActionIn(BaseModel):
+    draft_id: str
+    action: str
+    text: str = ""
+
+
+class ProactiveTriggerIn(BaseModel):
+    contact: str
 
 
 def _sse(payload: dict) -> str:
@@ -295,6 +321,16 @@ def analyze_status():
     return _run(_svc().analyze_status)
 
 
+@app.post("/api/analyze/batch")
+def analyze_batch_start(body: AnalyzeBatchIn):
+    return _run(_svc().start_batch_analyze, body.friends, body.time_range, body.prompt)
+
+
+@app.get("/api/analyze/batch/status")
+def analyze_batch_status():
+    return _run(_svc().analyze_batch_status)
+
+
 @app.get("/api/kb")
 def kb_get():
     return _run(_svc().kb_payload)
@@ -385,6 +421,36 @@ async def sandbox(
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@app.get("/api/proactive")
+def proactive_get():
+    return _run(_svc().proactive_payload)
+
+
+@app.put("/api/proactive/settings")
+def proactive_settings(body: ProactiveSettingsIn):
+    return _run(_svc().save_proactive_settings, body.enabled, body.quiet_hours)
+
+
+@app.post("/api/proactive/contacts")
+def proactive_contact_save(body: ProactiveContactIn):
+    return _run(_svc().save_proactive_contact, body.name, body.plan)
+
+
+@app.delete("/api/proactive/contacts/{name}")
+def proactive_contact_delete(name: str):
+    return _run(_svc().delete_proactive_contact, name)
+
+
+@app.post("/api/proactive/drafts/action")
+def proactive_draft_action(body: ProactiveDraftActionIn):
+    return _run(_svc().proactive_draft_action, body.draft_id, body.action, body.text)
+
+
+@app.post("/api/proactive/trigger")
+def proactive_trigger(body: ProactiveTriggerIn):
+    return _run(_svc().trigger_proactive_generate, body.contact)
+
+
 if getattr(sys, "frozen", False):
     from fastapi.staticfiles import StaticFiles
 
@@ -415,7 +481,7 @@ class WindowApi:
             u = ctypes.WinDLL("user32", use_last_error=True)
             u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
             u.FindWindowW.restype = wintypes.HWND
-            h = u.FindWindowW(None, "微信 AI 自动回复 · 控制中心")
+            h = u.FindWindowW(None, "微信 AI 回复助手")
             return int(h) if h else 0
         except Exception:
             return 0
@@ -555,7 +621,7 @@ def _initial_window_size() -> tuple[int, int]:
 def _fatal_box(message: str) -> None:
     print(message)
     try:
-        ctypes.windll.user32.MessageBoxW(0, message, "微信 AI 控制中心 · 启动失败", 0x10)
+        ctypes.windll.user32.MessageBoxW(0, message, "微信 AI 回复助手 · 启动失败", 0x10)
     except Exception:
         pass
 
@@ -636,7 +702,7 @@ def main():
     api = WindowApi()
     win_w, win_h = _initial_window_size()
     window = webview.create_window(
-        "微信 AI 自动回复 · 控制中心",
+        "微信 AI 回复助手",
         ui,
         width=win_w,
         height=win_h,
@@ -686,7 +752,7 @@ if __name__ == "__main__":
             ctypes.windll.user32.MessageBoxW(
                 0,
                 f"控制中心启动失败：\n\n{err[-1200:]}",
-                "微信 AI 控制中心 · 启动失败",
+                "微信 AI 回复助手 · 启动失败",
                 0x10,
             )
         except Exception:

@@ -69,7 +69,7 @@ def is_target_bot_process(proc):
         # 1. 严格排除所有形态的 GUI 控制中心 (仅匹配进程名与脚本文件名，避免误伤安装目录名)
         gui_keywords = [
             "gui", "控制中心", "wechat_bot_gui",
-            "微信ai自动回复", "微信ai回复(开发版)", "微信ai回复（开发版）", "微信ai回复-开发版"
+            "微信ai自动回复", "微信ai回复助手", "微信ai回复(开发版)", "微信ai回复（开发版）", "微信ai回复-开发版"
         ]
         exe_base = os.path.basename(exe_str) if exe_str else ""
         arg_bases = [

@@ -174,7 +174,7 @@ gui_exe = EXE(
     gui.scripts,
     [],
     exclude_binaries=True,
-    name="微信AI自动回复",
+    name="微信AI回复助手",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

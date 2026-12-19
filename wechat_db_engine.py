@@ -421,6 +421,8 @@ class WechatDBEngine:
         self._gui = gui
         self._listener = listener
         self._send_fn = send_fn
+        # 收到“对方发来的消息”时的外部回调（主动发起引擎用来复位状态/作废草稿）
+        self.peer_message_hook: Optional[Callable] = None
 
         self.self_wxid = ""
         self.self_display = ""
@@ -833,6 +835,12 @@ class WechatDBEngine:
             item = self._build_item(target, msg)
             if item is None:
                 return
+            hook = self.peer_message_hook
+            if hook is not None:
+                try:
+                    hook(username, item)
+                except Exception as e:
+                    self.log(f"⚠️ [对方回复回调异常] {e}")
             self._enqueue(username, item)
         except Exception as e:
             self.log(f"⚠️ [消息回调异常] {e}")
@@ -992,7 +1000,9 @@ class WechatDBEngine:
             return f"[分享] {title}" if title else "[文件/链接/卡片]"
         return ""
 
-    def build_chat_context(self, username, before_sort_seq=0, max_count=None, max_chars=None):
+    def build_chat_context(
+        self, username, before_sort_seq=0, max_count=None, max_chars=None, with_date=False
+    ):
         cfg = self.cfg_getter() or {}
         if max_count is None:
             max_count = _cfg_int(cfg, "context_history_count", DEFAULT_CONTEXT_COUNT, 5, 100)
@@ -1038,7 +1048,15 @@ class WechatDBEngine:
             else:
                 speaker = "我" if is_self else "对方"
             try:
-                ts = time.strftime("%H:%M", time.localtime(int(m.get("create_time") or 0)))
+                msg_ts = int(m.get("create_time") or 0)
+                if with_date:
+                    # 主动发起需要判断“这件事过去多久了”，跨年消息带上年份
+                    if time.localtime(msg_ts).tm_year == time.localtime().tm_year:
+                        ts = time.strftime("%m-%d %H:%M", time.localtime(msg_ts))
+                    else:
+                        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(msg_ts))
+                else:
+                    ts = time.strftime("%H:%M", time.localtime(msg_ts))
             except Exception:
                 ts = "--:--"
             one_line = re.sub(r"\s+", " ", text).strip()

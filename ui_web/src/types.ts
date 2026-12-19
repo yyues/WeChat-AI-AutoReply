@@ -1,4 +1,6 @@
-export type RouteKey = 'home' | 'engine' | 'prompt' | 'analyze' | 'whitelist' | 'kb' | 'sandbox';
+export type RouteKey = 'home' | 'analyze' | 'whitelist' | 'kb' | 'sandbox' | 'proactive' | 'settings';
+
+export type SettingsTabKey = 'engine' | 'my-profile' | 'contact-profile';
 
 export interface Status {
   wx_text: string;
@@ -42,12 +44,14 @@ export interface ContactEvent {
 }
 
 export interface ContactProfile {
+  content: string;
   my_persona: string;
-  persona: string;
-  basic_info: string;
-  cautions: string;
-  events: ContactEvent[];
   skills: string[];
+  /** 兼容字段：由后端根据 Markdown 正文的标准小节自动推导 */
+  persona?: string;
+  basic_info?: string;
+  cautions?: string;
+  events?: ContactEvent[];
 }
 
 export interface ProfilesPayload {
@@ -90,6 +94,7 @@ export interface AnalyzePayload {
   status: string;
   friend: string;
   resume?: AnalyzeResume;
+  batch_busy?: boolean;
 }
 
 export interface AnalyzeStatus {
@@ -97,6 +102,50 @@ export interface AnalyzeStatus {
   status: string;
   friend: string;
   message: string;
+}
+
+export interface AnalyzeBatchHistoryEntry {
+  at: number;
+  stage: string;
+  message: string;
+}
+
+export interface AnalyzeBatchStall {
+  at: number;
+  friend: string;
+  stage: string;
+  message: string;
+  seconds: number;
+  elapsed?: number;
+}
+
+export interface AnalyzeBatchItem {
+  friend: string;
+  status: 'pending' | 'running' | 'ok' | 'error' | 'skipped' | 'interrupted' | string;
+  stage: string;
+  message: string;
+  error?: string;
+  elapsed?: number;
+  started_at?: number;
+  updated_at?: number;
+  finished_at?: number;
+  history?: AnalyzeBatchHistoryEntry[];
+  stalls?: AnalyzeBatchStall[];
+}
+
+export interface AnalyzeBatchStatus {
+  busy: boolean;
+  total: number;
+  done: number;
+  ok: number;
+  failed: number;
+  current: string;
+  started_at: number;
+  finished_at: number;
+  message: string;
+  stall_threshold: number;
+  items: AnalyzeBatchItem[];
+  stall_log: AnalyzeBatchStall[];
 }
 
 export interface KbChunk {
@@ -142,4 +191,61 @@ export interface KbPayload {
   stats_ok: boolean;
   config: KbConfig;
   pdf_supported: boolean;
+}
+
+export interface ProactiveContactPlan {
+  name: string;
+  enabled: boolean;
+  stage: string;
+  daily_max: number;
+  min_gap_hours: number;
+  recontact_hours: number;
+  max_unanswered: number;
+  cooldown_hours: number;
+  active_window: string[];
+  cautions: string;
+  goal: string;
+  avoid_words: string[];
+}
+
+export interface ProactiveDraft {
+  id: string;
+  contact: string;
+  username?: string;
+  text: string;
+  reason?: string;
+  hook?: string;
+  confidence?: number;
+  stage?: string;
+  status: 'pending' | 'sent' | 'rejected' | 'expired' | 'failed' | string;
+  created_at: number;
+  created_at_text?: string;
+  updated_at?: number;
+  note?: string;
+}
+
+export interface ProactiveState {
+  awaiting_reply?: boolean;
+  unanswered?: number;
+  backed_off?: boolean;
+  next_generate_at?: number;
+  last_initiated_at?: number;
+  last_peer_msg_at?: number;
+  cooldown_until?: number;
+  last_block_reason?: string;
+  last_decision?: { at?: number; should_send?: boolean; reason?: string; trigger?: string };
+  sent?: { at?: number; date?: string; text?: string; hook?: string }[];
+}
+
+export interface ProactivePayload {
+  enabled: boolean;
+  check_interval_seconds: number;
+  quiet_hours: string[];
+  contacts: ProactiveContactPlan[];
+  drafts: ProactiveDraft[];
+  states: Record<string, ProactiveState>;
+  whitelist: string[];
+  stages: string[];
+  stage_goals: Record<string, string>;
+  defaults: Omit<ProactiveContactPlan, 'name'>;
 }

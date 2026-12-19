@@ -76,15 +76,157 @@ def sanitize_self_profile(raw):
     }
 
 
+# 联系人档案正文：自由 Markdown 文档，用一/二级小标题组织内容。
+# 以下小标题为约定俗成的标准小节（AI 总结与旧版结构化字段都按此对齐），用户可自由增删小节。
+CONTACT_SECTION_TITLES = (
+    ("persona", "专属人设 / 关系定位"),
+    ("basic_info", "对方基本信息"),
+    ("cautions", "注意事项"),
+    ("events", "关键事件节点"),
+)
+
+
+def _normalize_markdown(val):
+    text = str(val or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text.strip()
+
+
+def _match_section_key(title):
+    t = re.sub(r"\s+", "", str(title or ""))
+    if not t:
+        return None
+    if "人设" in t or "关系定位" in t or "说话方式" in t:
+        return "persona"
+    if "基本信息" in t or "基本资料" in t:
+        return "basic_info"
+    if "注意" in t or "雷区" in t or "禁忌" in t:
+        return "cautions"
+    if "事件" in t:
+        return "events"
+    return None
+
+
+def _parse_markdown_sections(content):
+    """按一/二级标题拆分 Markdown 正文，返回 (preamble_lines, sections)。
+
+    每个 section 形如 {"title", "heading_line", "key", "body_lines"}；
+    三级及更深标题保留在所属小节的正文内。
+    """
+    preamble = []
+    sections = []
+    cur = None
+    for line in str(content or "").replace("\r\n", "\n").split("\n"):
+        m = re.match(r"^(#{1,2})\s+(.*?)\s*#*\s*$", line)
+        if m:
+            title = m.group(2).strip()
+            cur = {
+                "title": title,
+                "heading_line": line.rstrip(),
+                "key": _match_section_key(title),
+                "body_lines": [],
+            }
+            sections.append(cur)
+        elif cur is None:
+            preamble.append(line)
+        else:
+            cur["body_lines"].append(line)
+    return preamble, sections
+
+
+def _strip_blank_edges(lines):
+    out = list(lines)
+    while out and not out[0].strip():
+        out = out[1:]
+    while out and not out[-1].strip():
+        out = out[:-1]
+    return out
+
+
+def _render_markdown_sections(preamble, sections):
+    blocks = []
+    pre = _strip_blank_edges(preamble)
+    if pre:
+        blocks.append("\n".join(pre))
+    for sec in sections:
+        body = _strip_blank_edges(sec["body_lines"])
+        block = sec["heading_line"]
+        if body:
+            block = block + "\n" + "\n".join(body)
+        blocks.append(block)
+    return "\n\n".join(blocks).strip()
+
+
+def _parse_event_lines(lines):
+    """从关键事件小节正文中解析 `- [时间] 事件` 列表。"""
+    out = []
+    for raw in lines or []:
+        m = re.match(r"^\s*[-*+]\s+(.*)$", str(raw or ""))
+        if not m:
+            continue
+        item = m.group(1).strip()
+        if not item:
+            continue
+        tm = re.match(r"^[\[【]\s*([^\]】]*?)\s*[\]】]\s*(.*)$", item)
+        if tm:
+            time_txt = tm.group(1).strip() or "未注明"
+            event_txt = tm.group(2).strip()
+        else:
+            time_txt, event_txt = "未注明", item
+        if event_txt:
+            out.append({"time": time_txt, "event": event_txt})
+    return out
+
+
+def contact_fields_from_content(content):
+    """从 Markdown 正文解析出标准小节对应字段（用于兼容旧字段与统计）。"""
+    _, sections = _parse_markdown_sections(content)
+    fields = {"persona": "", "basic_info": "", "cautions": "", "events": []}
+    for sec in sections:
+        key = sec.get("key")
+        if not key:
+            continue
+        if key == "events":
+            fields["events"] = _parse_event_lines(sec.get("body_lines") or [])
+        elif not fields[key]:
+            fields[key] = "\n".join(_strip_blank_edges(sec.get("body_lines") or [])).strip()
+    return fields
+
+
+def contact_content_from_fields(raw):
+    """旧版结构化字段（persona/basic_info/cautions/events）转成 Markdown 正文。"""
+    src = raw if isinstance(raw, dict) else {}
+    parts = []
+    persona = _clean_text(src.get("persona"))
+    basic_info = _clean_text(src.get("basic_info"))
+    cautions = _clean_text(src.get("cautions"))
+    events = sanitize_events(src.get("events"))
+    if persona:
+        parts.extend(["## 专属人设 / 关系定位", persona, ""])
+    if basic_info:
+        parts.extend(["## 对方基本信息", basic_info, ""])
+    if cautions:
+        parts.extend(["## 注意事项", cautions, ""])
+    if events:
+        parts.append("## 关键事件节点")
+        parts.extend(f"- [{ev['time']}] {ev['event']}" for ev in events)
+    return "\n".join(parts).strip()
+
+
 def sanitize_contact_profile(raw):
     src = raw if isinstance(raw, dict) else {}
+    content = _normalize_markdown(src.get("content"))
+    if not content:
+        content = contact_content_from_fields(src)
+    fields = contact_fields_from_content(content)
     return {
+        "content": content,
         "my_persona": _clean_text(src.get("my_persona")),
-        "persona": _clean_text(src.get("persona")),
-        "basic_info": _clean_text(src.get("basic_info")),
-        "cautions": _clean_text(src.get("cautions")),
-        "events": sanitize_events(src.get("events")),
         "skills": _split_names(src.get("skills")),
+        # 兼容字段：由 Markdown 正文的标准小节推导，供旧版界面与日志使用
+        "persona": fields["persona"],
+        "basic_info": fields["basic_info"],
+        "cautions": fields["cautions"],
+        "events": fields["events"],
     }
 
 
@@ -103,20 +245,9 @@ def self_profile_to_markdown(name, profile):
 def contact_profile_to_markdown(contact, profile):
     p = sanitize_contact_profile(profile)
     lines = [f"# 联系人档案：{_clean_text(contact)}", ""]
-    lines.append("## 专属人设 / 关系定位")
-    lines.append(p["persona"] or "（未填写）")
+    lines.append(p["content"] or "（未填写）")
     if p["my_persona"]:
         lines.extend(["", "## 绑定的我的档案", p["my_persona"]])
-    if p["basic_info"]:
-        lines.extend(["", "## 对方基本信息", p["basic_info"]])
-    if p["cautions"]:
-        lines.extend(["", "## 注意事项", p["cautions"]])
-    lines.extend(["", "## 关键事件节点"])
-    if p["events"]:
-        for ev in p["events"]:
-            lines.append(f"- [{ev['time']}] {ev['event']}")
-    else:
-        lines.append("（暂无）")
     if p["skills"]:
         lines.extend(["", "## 绑定 Skill", ", ".join(p["skills"])])
     return "\n".join(lines).strip() + "\n"
@@ -156,21 +287,16 @@ def resolve_contact_profile(profiles_map, sender):
     exact = sanitize_contact_profile(exact_raw) if exact_raw else None
 
     merged = dict(base)
-    merged["events"] = list(base["events"])
     merged["skills"] = list(base["skills"])
     if exact:
+        if exact["content"]:
+            merged["content"] = exact["content"]
         if exact["my_persona"]:
             merged["my_persona"] = exact["my_persona"]
-        if exact["persona"]:
-            merged["persona"] = exact["persona"]
-        if exact["basic_info"]:
-            merged["basic_info"] = exact["basic_info"]
-        if exact["cautions"]:
-            merged["cautions"] = exact["cautions"]
-        if exact["events"]:
-            merged["events"] = list(exact["events"])
         if exact["skills"]:
             merged["skills"] = list(exact["skills"])
+    fields = contact_fields_from_content(merged.get("content") or "")
+    merged.update(fields)
 
     matched_key = exact_key
     is_default_fallback = exact is None and bool(base_raw)
@@ -249,34 +375,17 @@ def build_chat_prompt(cfg, sender, now_time, contact_profiles_map=None, self_pro
         parts.append(f"【该场景下我的注意事项】：{self_profile['cautions']}")
     parts.append(f"【当前聊天对象】：【{sender}】，当前时间{now_time}。")
 
-    has_contact_content = bool(
-        contact_profile.get("persona")
-        or contact_profile.get("basic_info")
-        or contact_profile.get("cautions")
-        or contact_profile.get("events")
-    )
+    has_contact_content = bool(contact_profile.get("content"))
     if has_contact_content:
-        block = ["【联系人档案（事实参考）】"]
-        if contact_profile.get("persona"):
-            block.append(f"【该联系人专属人设（最高优先级）】：{contact_profile['persona']}")
-        if contact_profile.get("basic_info"):
-            block.append(f"【对方基本信息】：{contact_profile['basic_info']}")
-        if contact_profile.get("cautions"):
-            block.append(f"【注意事项（必须遵守）】：{contact_profile['cautions']}")
-        if contact_profile.get("events"):
-            event_lines = "\n".join(
-                f"- [{ev['time']}] {ev['event']}" for ev in contact_profile["events"]
-            )
-            block.append(
-                "【关键事件脉络（按时间脉络记录；只在自然相关时引用，不要逐条复述或强行提起）】：\n"
-                + event_lines
-            )
+        block = ["【联系人档案（事实参考，按 Markdown 小标题组织）】"]
+        block.append(contact_profile["content"])
         parts.append("\n".join(block))
         parts.append(
             "【优先级规则】：联系人档案中的事实与注意事项优先于通用风格；"
-            "若该联系人专属人设与前文我的档案冲突，以该联系人专属人设与注意事项为准，"
-            "仅继承通用去AI味与防暴露底线。我的档案用于把握自己的身份与场景边界，不主动全盘介绍自己。"
-            "关键事件只在自然相关时引用，不逐条复述；档案没写的事不编造，不确定就顺口打太极或说稍后确认。"
+            "档案内「专属人设 / 关系定位」「注意事项」等小标题的要求优先级最高，"
+            "若与前文我的档案冲突，以联系人档案为准，仅继承通用去AI味与防暴露底线。"
+            "我的档案用于把握自己的身份与场景边界，不主动全盘介绍自己。"
+            "关键事件脉络只在自然相关时引用，不逐条复述；档案没写的事不编造，不确定就顺口打太极或说稍后确认。"
         )
     else:
         parts.append(
@@ -331,34 +440,106 @@ def parse_profile_analysis(raw):
     return profile
 
 
+def _event_norm_key(ev):
+    return (
+        re.sub(r"\s+", " ", str(ev.get("time") or "未注明")).strip().lower(),
+        re.sub(r"\s+", " ", str(ev.get("event") or "")).strip().lower(),
+    )
+
+
+def _merge_ai_into_content(content, ai_persona, ai_basic, ai_cautions, ai_events):
+    """把 AI 提取字段合并进已有 Markdown 正文：只更新标准小节，其余自定义小节原样保留。"""
+    preamble, sections = _parse_markdown_sections(content)
+
+    titles = dict(CONTACT_SECTION_TITLES)
+
+    def _upsert_section(key, body_text):
+        body_text = _clean_line_spans(body_text)
+        if not body_text:
+            return
+        new_body_lines = body_text.split("\n") + [""]
+        for sec in sections:
+            if sec.get("key") == key:
+                sec["body_lines"] = list(new_body_lines)
+                return
+        heading = titles[key]
+        sections.append({
+            "title": heading,
+            "heading_line": f"## {heading}",
+            "key": key,
+            "body_lines": list(new_body_lines),
+        })
+
+    _upsert_section("persona", ai_persona)
+    _upsert_section("basic_info", ai_basic)
+    _upsert_section("cautions", ai_cautions)
+
+    ai_events = sanitize_events(ai_events)
+    if ai_events:
+        event_sec = next((s for s in sections if s.get("key") == "events"), None)
+        existing_events = []
+        keep_lines = []
+        if event_sec is not None:
+            for raw in event_sec.get("body_lines") or []:
+                if re.match(r"^\s*[-*+]\s+", str(raw or "")):
+                    continue
+                if str(raw or "").strip():
+                    keep_lines.append(str(raw).rstrip())
+            existing_events = _parse_event_lines(event_sec.get("body_lines") or [])
+        seen = {_event_norm_key(ev) for ev in existing_events}
+        merged_events = list(existing_events)
+        for ev in ai_events:
+            key = _event_norm_key(ev)
+            if key not in seen:
+                seen.add(key)
+                merged_events.append(ev)
+        bullets = [f"- [{ev['time']}] {ev['event']}" for ev in merged_events]
+        new_lines = keep_lines + ([""] if keep_lines else []) + bullets + [""]
+        if event_sec is not None:
+            event_sec["body_lines"] = new_lines
+        else:
+            heading = titles["events"]
+            sections.append({
+                "title": heading,
+                "heading_line": f"## {heading}",
+                "key": "events",
+                "body_lines": new_lines,
+            })
+
+    return _render_markdown_sections(preamble, sections)
+
+
+def _clean_line_spans(text):
+    return "\n".join(ln.rstrip() for ln in str(text or "").replace("\r\n", "\n").split("\n")).strip()
+
+
 def merge_profile_analysis(existing, ai_data):
-    """保留绑定与已有微调，事件追加去重；返回 (merged, added_event_count, updated)。"""
+    """保留绑定与已有微调，按 Markdown 标准小节合并 AI 结果；返回 (merged, added_event_count, updated)。"""
     old = sanitize_contact_profile(existing)
     ai = ai_data if isinstance(ai_data, dict) else {}
 
-    merged = {
+    ai_persona = _clean_text(ai.get("persona"))
+    ai_basic = _clean_text(ai.get("basic_info"))
+    ai_cautions = _clean_text(ai.get("cautions"))
+    ai_events = sanitize_events(ai.get("events"))
+
+    content = old["content"]
+    if not content:
+        content = contact_content_from_fields({
+            "persona": ai_persona,
+            "basic_info": ai_basic,
+            "cautions": ai_cautions,
+            "events": ai_events,
+        })
+    elif any([ai_persona, ai_basic, ai_cautions, ai_events]):
+        content = _merge_ai_into_content(content, ai_persona, ai_basic, ai_cautions, ai_events)
+
+    merged = sanitize_contact_profile({
+        "content": content,
         "my_persona": old["my_persona"],
-        "persona": _clean_text(ai.get("persona")) or old["persona"],
-        "basic_info": _clean_text(ai.get("basic_info")) or old["basic_info"],
-        "cautions": _clean_text(ai.get("cautions")) or old["cautions"],
-        "events": list(old["events"]),
-        "skills": list(old["skills"]),
-    }
-
-    def _norm_key(ev):
-        return (
-            re.sub(r"\s+", " ", str(ev.get("time") or "未注明")).strip().lower(),
-            re.sub(r"\s+", " ", str(ev.get("event") or "")).strip().lower(),
-        )
-
-    seen = {_norm_key(ev) for ev in merged["events"]}
-    added = 0
-    for ev in sanitize_events(ai.get("events")):
-        key = _norm_key(ev)
-        if key not in seen:
-            seen.add(key)
-            merged["events"].append(ev)
-            added += 1
-
+        "skills": old["skills"],
+    })
+    old_keys = {_event_norm_key(ev) for ev in old["events"]}
+    added = sum(1 for ev in merged["events"] if _event_norm_key(ev) not in old_keys)
     updated = merged != old
     return merged, added, updated

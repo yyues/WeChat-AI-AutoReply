@@ -17,30 +17,29 @@ import {
   BulbFilled,
   BulbOutlined,
   CloseOutlined,
-  FormOutlined,
   HomeOutlined,
   MinusOutlined,
   RobotOutlined,
   SearchOutlined,
   SettingOutlined,
   TeamOutlined,
+  ThunderboltOutlined,
   WechatOutlined,
 } from '@ant-design/icons'
 import { get } from './api'
 import { buildTheme } from './theme'
 import type { RouteKey } from './types'
 import HomePage from './pages/HomePage'
-import EnginePage from './pages/EnginePage'
-import PromptPage from './pages/PromptPage'
+import SettingsPage from './pages/SettingsPage'
 import AnalyzePage from './pages/AnalyzePage'
 import WhitelistPage from './pages/WhitelistPage'
 import KnowledgeBasePage from './pages/KnowledgeBasePage'
 import SandboxPage from './pages/SandboxPage'
+import ProactivePage from './pages/ProactivePage'
 
 const NAV_ITEMS: { key: RouteKey; label: string; icon: React.ReactNode }[] = [
   { key: 'home', label: '控制台', icon: <HomeOutlined /> },
-  { key: 'engine', label: 'AI 引擎', icon: <SettingOutlined /> },
-  { key: 'prompt', label: '聊天 Prompt', icon: <FormOutlined /> },
+  { key: 'proactive', label: '主动聊天', icon: <ThunderboltOutlined /> },
   { key: 'analyze', label: 'AI 解析', icon: <SearchOutlined /> },
   { key: 'whitelist', label: '白名单', icon: <TeamOutlined /> },
   { key: 'kb', label: '知识库', icon: <BookOutlined /> },
@@ -121,10 +120,18 @@ function Shell({
         >
           <WechatOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
           <Typography.Text strong style={{ fontSize: 13 }}>
-            微信 AI 自动回复 · 控制中心
+            微信 AI 回复助手
           </Typography.Text>
         </div>
         <Space size={0}>
+          <Tooltip title={dark ? '切换到亮色主题' : '切换到暗色主题'}>
+            <Button
+              type="text"
+              icon={dark ? <BulbFilled /> : <BulbOutlined />}
+              aria-label={dark ? '切换到亮色主题' : '切换到暗色主题'}
+              onClick={onToggleTheme}
+            />
+          </Tooltip>
           <Tooltip title="最小化">
             <Button
               type="text"
@@ -167,34 +174,40 @@ function Shell({
               mode="inline"
               theme="light"
               className="rail-menu"
-              selectedKeys={[route]}
+              selectedKeys={route === 'settings' ? [] : [route]}
               items={menuItems}
               onClick={({ key }) => setRoute(key as RouteKey)}
               style={{ flex: 1, borderInlineEnd: 'none', background: 'transparent', paddingTop: 4 }}
             />
-            <div style={{ padding: '6px 4px 10px' }}>
-              <Tooltip title={dark ? '切换到亮色主题' : '切换到暗色主题'}>
-                <Button
-                  type="text"
-                  block
-                  className="rail-theme-btn"
-                  icon={dark ? <BulbFilled /> : <BulbOutlined />}
-                  onClick={onToggleTheme}
-                >
-                  切换主题
-                </Button>
-              </Tooltip>
+            <div style={{ padding: '6px 0 10px' }}>
+              <Menu
+                mode="inline"
+                theme="light"
+                className="rail-menu"
+                selectedKeys={route === 'settings' ? ['settings'] : []}
+                items={[
+                  { key: 'settings', icon: <SettingOutlined />, label: '设置' },
+                ]}
+                onClick={() => setRoute('settings')}
+                style={{ borderInlineEnd: 'none', background: 'transparent' }}
+              />
             </div>
           </div>
         </Sider>
-        <Content style={{ minWidth: 0, overflow: 'auto', background: token.colorBgLayout }}>
+        <Content
+          style={{
+            minWidth: 0,
+            overflow: route === 'settings' ? 'hidden' : 'auto',
+            background: token.colorBgLayout,
+          }}
+        >
           {route === 'home' && <HomePage />}
-          {route === 'engine' && <EnginePage />}
-          {route === 'prompt' && <PromptPage />}
+          {route === 'proactive' && <ProactivePage />}
           {route === 'analyze' && <AnalyzePage />}
           {route === 'whitelist' && <WhitelistPage />}
           {route === 'kb' && <KnowledgeBasePage />}
           {route === 'sandbox' && <SandboxPage />}
+          {route === 'settings' && <SettingsPage />}
         </Content>
       </Layout>
     </Layout>

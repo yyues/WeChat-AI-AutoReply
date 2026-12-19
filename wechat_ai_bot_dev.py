@@ -37,6 +37,11 @@ try:
 except Exception:
     WechatDBEngine = None
 
+try:
+    import proactive_engine
+except Exception:
+    proactive_engine = None
+
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
@@ -185,6 +190,8 @@ def _normalize_runtime_config(loaded):
     cfg["wechat_account"] = str(cfg.get("wechat_account") or "").strip()
     if chat_prompt_builder is not None:
         cfg = chat_prompt_builder.normalize_chat_prompt_config(cfg)
+    if proactive_engine is not None:
+        cfg["proactive"] = proactive_engine.normalize_proactive_config(cfg.get("proactive"))
     return cfg
 
 
@@ -611,6 +618,18 @@ def _acquire_single_instance_mutex():
         return True
 
 
+def build_base_prompt_for(sender):
+    """主动发起复用与被动回复一致的我的档案/联系人档案/专属技能人设底稿。"""
+    cfg = load_config()
+    contact_map, self_map = _load_chat_profiles(cfg)
+    if chat_prompt_builder is None:
+        return (cfg.get("system_prompt") or "").strip()
+    system_prompt, _meta = chat_prompt_builder.build_chat_prompt(
+        cfg, sender, time.strftime("%H:%M"), contact_map, self_map
+    )
+    return system_prompt or ""
+
+
 def main_loop():
     if not _acquire_single_instance_mutex():
         log("⚠️ [单实例保护] 检测到当前目录已有一个微信 AI 自动回复守护进程在运行，本次重复启动已自动退出。")
@@ -629,6 +648,7 @@ def main_loop():
     log("=" * 60)
 
     engine = None
+    proactive = None
     last_err_log = 0.0
     try:
         while True:
@@ -638,6 +658,15 @@ def main_loop():
                 if engine is None:
                     engine = WechatDBEngine(load_config, generate_ai_reply, log)
                     engine.start()
+                    if proactive_engine is not None:
+                        proactive = proactive_engine.ProactiveEngine(
+                            load_config,
+                            engine,
+                            log,
+                            base_prompt_fn=build_base_prompt_for,
+                        )
+                        engine.peer_message_hook = proactive.on_peer_message
+                        proactive.start()
                 time.sleep(1.0)
             except KeyboardInterrupt:
                 break
@@ -646,6 +675,12 @@ def main_loop():
                 if now_ts - last_err_log >= _ENGINE_ERROR_LOG_INTERVAL:
                     last_err_log = now_ts
                     log(f"⚠️ [数据库直读引擎启动/运行异常] {e}；将在 {int(ENGINE_RETRY_SECONDS)} 秒后重试")
+                if proactive is not None:
+                    try:
+                        proactive.stop()
+                    except Exception:
+                        pass
+                    proactive = None
                 if engine is not None:
                     try:
                         engine.stop()
@@ -654,6 +689,11 @@ def main_loop():
                     engine = None
                 time.sleep(ENGINE_RETRY_SECONDS)
     finally:
+        if proactive is not None:
+            try:
+                proactive.stop()
+            except Exception:
+                pass
         if engine is not None:
             try:
                 engine.stop()

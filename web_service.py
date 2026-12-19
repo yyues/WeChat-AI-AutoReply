@@ -41,6 +41,11 @@ try:
 except Exception:
     db_engine = None
 
+try:
+    import proactive_engine
+except Exception:
+    proactive_engine = None
+
 if hasattr(sys.stdout, "reconfigure") and sys.stdout is not None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -62,6 +67,42 @@ GUI_SCRIPT = os.path.join(WORKSPACE_DIR, "web_server.py")
 
 MAX_LOG_READ_BYTES = 65536
 ANALYZE_CHECKPOINT_FILE = os.path.join(WORKSPACE_DIR, ".chat_analyze_checkpoint.json")
+BATCH_REPORT_FILE = os.path.join(WORKSPACE_DIR, ".chat_batch_analyze_report.json")
+BATCH_STALL_THRESHOLD_SECONDS = 60.0
+
+
+def _classify_analyze_stage(message: str) -> str:
+    m = str(message or "")
+    if not m:
+        return "准备中"
+    if "读取" in m:
+        return "读取聊天记录"
+    if "恢复上次解析进度" in m or "恢复断点" in m:
+        return "恢复断点"
+    if "分段解析" in m:
+        return "分段解析"
+    if "重试" in m or "超时" in m or "HTTP" in m:
+        return "API 重试"
+    return "AI 分析"
+
+
+def _load_batch_report() -> dict:
+    try:
+        with open(BATCH_REPORT_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_batch_report(data: dict) -> None:
+    try:
+        tmp = BATCH_REPORT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, BATCH_REPORT_FILE)
+    except Exception:
+        pass
 
 
 def _analyze_hash(text: str) -> str:
@@ -658,6 +699,9 @@ class WebService:
             "friend": "",
             "message": "待选择好友/群聊并解析聊天记录",
         }
+        self._chat_batch_lock = threading.Lock()
+        self._chat_batch_busy = False
+        self._chat_batch_state = self._initial_batch_state()
         self._status_lock = threading.Lock()
         self._status = {
             "wx_text": "检测中...",
@@ -756,6 +800,12 @@ class WebService:
             },
             "enable_image_vision": True,
             "enable_voice_to_text": False,
+            "proactive": {
+                "enabled": False,
+                "check_interval_seconds": 20.0,
+                "quiet_hours": ["23:00", "08:00"],
+                "contacts": {},
+            },
         }
         if os.path.exists(CONFIG_FILE):
             try:
@@ -873,6 +923,10 @@ class WebService:
                         default["chat_analyze_chunk_prompt"] = DEFAULT_CHAT_ANALYZE_CHUNK_PROMPT
                     if not str(default.get("chat_analyze_merge_prompt") or "").strip():
                         default["chat_analyze_merge_prompt"] = DEFAULT_CHAT_ANALYZE_MERGE_PROMPT
+                    if proactive_engine is not None:
+                        default["proactive"] = proactive_engine.normalize_proactive_config(
+                            default.get("proactive")
+                        )
             except Exception as e:
                 print(f"Error loading config: {e}")
                 bak_note = ""
@@ -1139,6 +1193,7 @@ class WebService:
                 "控制中心",
                 "wechat_bot_gui",
                 "微信ai自动回复",
+                "微信ai回复助手",
                 "微信ai回复(开发版)",
                 "微信ai回复（开发版）",
                 "微信ai回复-开发版",
@@ -1363,7 +1418,7 @@ class WebService:
                     return {
                         "level": "success",
                         "title": "启动成功",
-                        "content": "微信 AI 自动回复守护进程已在后台静默启动（无黑框模式）！",
+                        "content": "微信 AI 回复助手守护进程已在后台静默启动（无黑框模式）！",
                     }
                 return {
                     "level": "error",
@@ -1403,7 +1458,7 @@ class WebService:
                     "title": "已停止",
                     "content": "已停止所有后台守护进程，并已将微信还原回桌面原位置。",
                 }
-            return {"level": "info", "title": "已停止", "content": "已停止所有微信 AI 自动回复后台守护进程。"}
+            return {"level": "info", "title": "已停止", "content": "已停止所有微信 AI 回复助手后台守护进程。"}
         except Exception as e:
             return {"level": "error", "title": "错误", "content": f"停止失败: {e}"}
         finally:
@@ -1564,15 +1619,16 @@ class WebService:
     def create_desktop_shortcut(self) -> dict:
         try:
             shortcut_name = (
-                "微信AI自动回复.lnk"
+                "微信AI回复助手.lnk"
                 if getattr(sys, "frozen", False)
-                else "微信AI自动回复_开发版.lnk"
+                else "微信AI回复助手_开发版.lnk"
             )
             exe_path = ""
             if getattr(sys, "frozen", False):
                 exe_path = sys.executable
             else:
                 for cand in (
+                    "微信AI回复助手.exe",
                     "微信AI自动回复.exe",
                     "微信AI回复(开发版).exe",
                     "微信AI控制中心.exe",
@@ -1608,7 +1664,7 @@ class WebService:
                 sc.Arguments = args
                 sc.WorkingDirectory = WORKSPACE_DIR
                 sc.IconLocation = icon
-                sc.Description = "微信 AI 自动回复 · 控制中心"
+                sc.Description = "微信 AI 回复助手"
                 sc.Save()
                 created_via_com = True
             except Exception:
@@ -1624,7 +1680,7 @@ class WebService:
                     f"oShortcut.Arguments = {vbs_args}\n"
                     f'oShortcut.WorkingDirectory = "{WORKSPACE_DIR}"\n'
                     f'oShortcut.IconLocation = "{icon}"\n'
-                    'oShortcut.Description = "微信 AI 自动回复 · 控制中心"\n'
+                    'oShortcut.Description = "微信 AI 回复助手"\n'
                     "oShortcut.Save\n"
                 )
                 tmp_vbs = os.path.join(tempfile.gettempdir(), "_tmp_sc.vbs")
@@ -1760,6 +1816,150 @@ class WebService:
             label = "白名单" if key == "whitelist" else "黑名单"
             self._log_operation(f"删除{label}联系人", val)
         return self.lists_payload()
+
+    # ------------------------------------------------------------------
+    # Proactive (主动发起 · 草稿确认制)
+    # ------------------------------------------------------------------
+    def _proactive_conf(self) -> dict:
+        if proactive_engine is None:
+            raise ValueError("主动发起引擎模块缺失")
+        return proactive_engine.normalize_proactive_config(self.config_data.get("proactive"))
+
+    def _save_proactive_conf(self, conf: dict):
+        self.config_data["proactive"] = conf
+        if not self.save_config():
+            raise ValueError("保存配置失败")
+
+    def proactive_payload(self) -> dict:
+        conf = self._proactive_conf()
+        snapshot = proactive_engine.load_runtime_snapshot()
+        drafts = [d for d in (snapshot.get("drafts") or []) if isinstance(d, dict)]
+        drafts.sort(key=lambda d: float(d.get("created_at") or 0), reverse=True)
+        states = snapshot.get("states") if isinstance(snapshot.get("states"), dict) else {}
+        contacts = []
+        for name, plan in (conf.get("contacts") or {}).items():
+            item = {"name": name}
+            item.update(plan)
+            contacts.append(item)
+        return {
+            "enabled": conf["enabled"],
+            "check_interval_seconds": conf["check_interval_seconds"],
+            "quiet_hours": conf["quiet_hours"],
+            "contacts": contacts,
+            "drafts": drafts[:30],
+            "states": states,
+            "whitelist": [w for w in (self.config_data.get("whitelist") or []) if isinstance(w, str)],
+            "stages": list(proactive_engine.STAGES),
+            "stage_goals": dict(proactive_engine.STAGE_GOALS),
+            "defaults": dict(proactive_engine.DEFAULT_CONTACT_PLAN),
+        }
+
+    def save_proactive_settings(self, enabled, quiet_hours) -> dict:
+        conf = self._proactive_conf()
+        if enabled is not None:
+            conf["enabled"] = bool(enabled)
+        if quiet_hours is not None:
+            conf["quiet_hours"] = proactive_engine.normalize_proactive_config(
+                {"quiet_hours": quiet_hours}
+            )["quiet_hours"]
+        self._save_proactive_conf(conf)
+        self._log_operation(
+            "保存主动发起设置",
+            f"总开关={'开' if conf['enabled'] else '关'} | "
+            f"免打扰={conf['quiet_hours'][0]}~{conf['quiet_hours'][1]}",
+        )
+        return self.proactive_payload()
+
+    def save_proactive_contact(self, name: str, plan: dict) -> dict:
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("联系人备注名不能为空")
+        conf = self._proactive_conf()
+        contacts = dict(conf.get("contacts") or {})
+        merged = dict(contacts.get(name) or {})
+        if isinstance(plan, dict):
+            for key in proactive_engine.DEFAULT_CONTACT_PLAN:
+                if key in plan and plan[key] is not None:
+                    merged[key] = plan[key]
+        normalized = proactive_engine.normalize_contact_plan(merged)
+        contacts[name] = normalized
+        conf["contacts"] = contacts
+        self._save_proactive_conf(conf)
+        self._log_operation(
+            "保存主动发起联系人",
+            f"联系人={name} | 阶段={normalized['stage']} | 每日上限={normalized['daily_max']} | "
+            f"最短间隔={normalized['min_gap_hours']}h",
+        )
+        return self.proactive_payload()
+
+    def delete_proactive_contact(self, name: str) -> dict:
+        name = str(name or "").strip()
+        conf = self._proactive_conf()
+        contacts = dict(conf.get("contacts") or {})
+        if name in contacts:
+            contacts.pop(name)
+            conf["contacts"] = contacts
+            self._save_proactive_conf(conf)
+            self._log_operation("删除主动发起联系人", name)
+        return self.proactive_payload()
+
+    def proactive_draft_action(self, draft_id: str, action: str, text: str = "") -> dict:
+        draft_id = str(draft_id or "").strip()
+        action = str(action or "").strip()
+        if action not in ("approve", "reject"):
+            raise ValueError("不支持的操作")
+        drafts = proactive_engine.load_drafts()
+        draft = next(
+            (d for d in drafts if isinstance(d, dict) and d.get("id") == draft_id), None
+        )
+        if draft is None:
+            raise ValueError("草稿不存在或已被处理")
+        if draft.get("status") != "pending":
+            label = {
+                "sending": "发送中",
+                "sent": "已发送",
+                "rejected": "已跳过",
+                "expired": "已作废",
+                "failed": "发送失败",
+            }.get(str(draft.get("status")), str(draft.get("status")))
+            raise ValueError(f"该草稿已是「{label}」状态，无法再次操作")
+        cmd = {"action": action, "draft_id": draft_id}
+        if action == "approve":
+            raw_text = str(text or "").strip() or str(draft.get("text") or "")
+            final_text = proactive_engine.clean_draft_message(raw_text)
+            if not final_text:
+                raise ValueError("发送内容不能为空")
+            cmd["text"] = final_text
+        proactive_engine.write_command(cmd)
+        self._log_operation(
+            "主动发起·草稿操作",
+            f"联系人={draft.get('contact')} | 操作={'确认发送' if action == 'approve' else '跳过'}",
+        )
+        message = (
+            "已提交给后台守护进程发送，几秒后刷新可看到结果"
+            if action == "approve"
+            else "已跳过该草稿"
+        )
+        return {"message": message, "payload": self.proactive_payload()}
+
+    def trigger_proactive_generate(self, contact: str) -> dict:
+        name = str(contact or "").strip()
+        conf = self._proactive_conf()
+        if name not in (conf.get("contacts") or {}):
+            raise ValueError("该联系人尚未配置主动发起计划")
+        now = time.time()
+        drafts = proactive_engine.load_drafts()
+        if any(
+            isinstance(d, dict)
+            and d.get("contact") == name
+            and d.get("status") == "pending"
+            and (now - float(d.get("created_at") or 0)) <= proactive_engine.DRAFT_TTL_SECONDS
+            for d in drafts
+        ):
+            raise ValueError("该联系人已有待确认草稿，请先处理")
+        proactive_engine.write_command({"action": "generate", "contact": name})
+        self._log_operation("主动发起·立即生成草稿", f"联系人={name}")
+        return {"message": "已通知后台生成草稿（需守护进程正在运行），请稍候刷新查看"}
 
     # ------------------------------------------------------------------
     # Profiles (my persona / contact profiles via knowledge base)
@@ -1955,35 +2155,32 @@ class WebService:
         if not contact:
             raise ValueError("请填写联系人/群聊备注名（需与微信列表一致）。")
         p = profile or {}
-        events = []
-        for ev in p.get("events") or []:
-            if isinstance(ev, dict):
-                ev_txt = str(ev.get("event") or "").strip()
-                if ev_txt:
-                    events.append({
-                        "time": str(ev.get("time") or "未注明").strip() or "未注明",
-                        "event": ev_txt,
-                    })
+        if chat_prompt_builder is not None:
+            # 档案正文为 Markdown 文档（content）；同时兼容旧版结构化字段的写入
+            clean = chat_prompt_builder.sanitize_contact_profile(p)
+        else:
+            clean = {
+                "content": str(p.get("content") or "").strip(),
+                "my_persona": str(p.get("my_persona") or "").strip(),
+                "skills": [],
+            }
+            for s in p.get("skills") or []:
+                nm = str(s or "").strip()
+                if nm and nm not in clean["skills"]:
+                    clean["skills"].append(nm)
         skills = []
-        for s in p.get("skills") or []:
+        for s in clean.get("skills") or []:
             nm = str(s or "").strip()
             if nm and nm not in skills:
                 skills.append(nm)
-        clean = {
-            "my_persona": str(p.get("my_persona") or "").strip(),
-            "persona": str(p.get("persona") or "").strip(),
-            "basic_info": str(p.get("basic_info") or "").strip(),
-            "cautions": str(p.get("cautions") or "").strip(),
-            "events": events,
-            "skills": skills,
-        }
-        if not any([clean["my_persona"], clean["persona"], clean["basic_info"], clean["cautions"], clean["events"], clean["skills"]]):
-            raise ValueError("请至少填写/绑定一项内容，避免创建空档案。")
+        clean["skills"] = skills
+        if not any([clean.get("my_persona"), clean.get("content"), clean.get("skills")]):
+            raise ValueError("请至少填写档案内容或绑定一项内容，避免创建空档案。")
         existed = mgr.get_contact_profile(contact) is not None
         mgr.upsert_contact_profile(contact, clean)
         self._log_operation(
             "编辑联系人档案" if existed else "新增联系人档案",
-            f"联系人={contact} | 事件={len(events)}条",
+            f"联系人={contact} | 正文={len(clean.get('content') or '')}字",
         )
         return {"message": f"联系人档案【{contact}】已写入知识库。"}
 
@@ -2043,18 +2240,340 @@ class WebService:
             "status": state.get("status", ""),
             "friend": state.get("friend", ""),
             "resume": self._analyze_resume_info(),
+            "batch_busy": bool(self._chat_batch_busy),
         }
 
     def analyze_status(self) -> dict:
         with self._chat_analyze_lock:
             return dict(self._chat_analyze_state)
 
-    def start_chat_analyze(self, friend: str, range_key: str, prompt: str) -> dict:
+    # ------------------------------------------------------------------
+    # AI chat analysis (batch)
+    # ------------------------------------------------------------------
+    def _initial_batch_state(self) -> dict:
+        state = {
+            "busy": False,
+            "total": 0,
+            "done": 0,
+            "ok": 0,
+            "failed": 0,
+            "current": "",
+            "started_at": 0,
+            "finished_at": 0,
+            "message": "",
+            "stall_threshold": int(BATCH_STALL_THRESHOLD_SECONDS),
+            "items": [],
+            "stall_log": [],
+        }
+        report = _load_batch_report()
+        if isinstance(report, dict) and isinstance(report.get("items"), list):
+            items = []
+            for raw in report.get("items") or []:
+                if not isinstance(raw, dict):
+                    continue
+                it = dict(raw)
+                if it.get("status") in ("pending", "running"):
+                    it["status"] = "interrupted"
+                    it["stage"] = "已中断"
+                    it["message"] = (str(it.get("message") or "") + "（上次批量解析未完成）").strip()
+                it["history"] = list(it.get("history") or [])
+                it["stalls"] = list(it.get("stalls") or [])
+                items.append(it)
+            if items:
+                state.update(
+                    {
+                        "total": len(items),
+                        "done": sum(
+                            1
+                            for it in items
+                            if it.get("status") in ("ok", "error", "interrupted", "skipped")
+                        ),
+                        "ok": sum(1 for it in items if it.get("status") == "ok"),
+                        "failed": sum(1 for it in items if it.get("status") == "error"),
+                        "started_at": report.get("started_at", 0),
+                        "finished_at": report.get("finished_at", 0),
+                        "message": report.get("message", ""),
+                        "items": items,
+                        "stall_log": list(report.get("stall_log") or []),
+                    }
+                )
+        return state
+
+    def analyze_batch_status(self) -> dict:
+        with self._chat_batch_lock:
+            st = self._chat_batch_state
+            items = []
+            for it in st.get("items") or []:
+                d = dict(it)
+                d["history"] = [dict(h) for h in (it.get("history") or []) if isinstance(h, dict)]
+                d["stalls"] = [dict(s) for s in (it.get("stalls") or []) if isinstance(s, dict)]
+                items.append(d)
+            return {
+                "busy": bool(st.get("busy")),
+                "total": st.get("total", 0),
+                "done": st.get("done", 0),
+                "ok": st.get("ok", 0),
+                "failed": st.get("failed", 0),
+                "current": st.get("current", ""),
+                "started_at": st.get("started_at", 0),
+                "finished_at": st.get("finished_at", 0),
+                "message": st.get("message", ""),
+                "stall_threshold": st.get("stall_threshold", int(BATCH_STALL_THRESHOLD_SECONDS)),
+                "items": items,
+                "stall_log": [dict(x) for x in (st.get("stall_log") or []) if isinstance(x, dict)],
+            }
+
+    def _batch_save_report(self) -> None:
+        _save_batch_report(self.analyze_batch_status())
+
+    def start_batch_analyze(self, friends, range_key: str, prompt: str) -> dict:
+        if isinstance(friends, str):
+            raw = re.split(r"[\n,，、;；]+", friends)
+        else:
+            raw = list(friends or [])
+        seen = set()
+        targets: list[str] = []
+        for f in raw:
+            name = str(f or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                targets.append(name)
+        if not targets:
+            raise ValueError("请至少选择或填写一个要解析的好友/群聊！")
+        if kb_engine is None:
+            raise ValueError("知识库核心模块 knowledge_base.py 未加载！")
+        with self._chat_analyze_lock:
+            if self._chat_analyze_busy:
+                raise ValueError("正在解析聊天记录中，请稍候...")
+        with self._chat_batch_lock:
+            if self._chat_batch_busy:
+                raise ValueError("正在批量解析中，请等待当前批次完成。")
+        prompt = str(prompt or "").strip() or DEFAULT_CHAT_ANALYZE_PROMPT
+        if range_key not in dict(CHAT_ANALYZE_RANGES):
+            range_key = "1y"
+        if db_engine is not None:
+            try:
+                range_key = db_engine.normalize_chat_analyze_range(range_key)
+            except Exception:
+                pass
+        c = self.config_data
+        oa = c.get("openai_api") if isinstance(c.get("openai_api"), dict) else {}
+        if not str(oa.get("api_key") or "").strip():
+            raise ValueError("请先在【AI 引擎】中配置有效的 API Key！")
+        c["chat_analyze_prompt"] = prompt
+        c["chat_analyze_time_range"] = range_key
+        self.save_config()
+        now = time.time()
+        items = [
+            {
+                "friend": name,
+                "status": "pending",
+                "stage": "排队中",
+                "message": "等待解析",
+                "error": "",
+                "elapsed": 0.0,
+                "started_at": 0,
+                "updated_at": 0,
+                "finished_at": 0,
+                "history": [],
+                "stalls": [],
+            }
+            for name in targets
+        ]
+        with self._chat_batch_lock:
+            self._chat_batch_busy = True
+            self._chat_batch_state = {
+                "busy": True,
+                "total": len(targets),
+                "done": 0,
+                "ok": 0,
+                "failed": 0,
+                "current": "",
+                "started_at": now,
+                "finished_at": 0,
+                "message": f"🚀 已开始批量解析，共 {len(targets)} 位好友/群聊，按顺序逐个处理...",
+                "stall_threshold": int(BATCH_STALL_THRESHOLD_SECONDS),
+                "items": items,
+                "stall_log": [],
+            }
+        self._batch_save_report()
+        range_label = dict(CHAT_ANALYZE_RANGES).get(range_key, range_key)
+        self._log_operation(
+            "开始批量解析聊天记录",
+            f"共 {len(targets)} 位 | 时间范围={range_label} | 对象={', '.join(targets)}",
+        )
+        threading.Thread(
+            target=self._batch_analyze_worker,
+            args=(targets, range_key, prompt),
+            daemon=True,
+        ).start()
+        return {"ok": True, "total": len(targets)}
+
+    def _batch_analyze_worker(self, targets: list[str], range_key: str, prompt: str) -> None:
+        threshold = float(BATCH_STALL_THRESHOLD_SECONDS)
+        try:
+            for idx, friend in enumerate(targets):
+                now = time.time()
+                with self._chat_batch_lock:
+                    item = self._chat_batch_state["items"][idx]
+                    item.update(
+                        {
+                            "status": "running",
+                            "stage": "准备中",
+                            "message": f"开始解析【{friend}】...",
+                            "started_at": now,
+                            "updated_at": now,
+                        }
+                    )
+                    item["history"].append(
+                        {"at": now, "stage": "准备中", "message": f"开始解析【{friend}】"}
+                    )
+                    self._chat_batch_state["current"] = friend
+                    self._chat_batch_state["message"] = f"⏳ 正在批量解析：{friend}（{idx + 1}/{len(targets)}）"
+                self._batch_save_report()
+                try:
+                    self.start_chat_analyze(friend, range_key, prompt, from_batch=True)
+                except Exception as e:
+                    now = time.time()
+                    with self._chat_batch_lock:
+                        item = self._chat_batch_state["items"][idx]
+                        item.update(
+                            {
+                                "status": "error",
+                                "stage": "启动失败",
+                                "message": str(e),
+                                "error": str(e),
+                                "finished_at": now,
+                                "updated_at": now,
+                                "elapsed": round(now - item.get("started_at", now), 1),
+                            }
+                        )
+                        item["history"].append({"at": now, "stage": "启动失败", "message": str(e)})
+                        self._chat_batch_state["failed"] += 1
+                        self._chat_batch_state["done"] += 1
+                    self._batch_save_report()
+                    self._log_operation("批量解析·单项启动失败", f"好友/群聊={friend} | 错误={e}")
+                    continue
+
+                last_stage = ""
+                last_msg = ""
+                last_progress_at = time.time()
+                stall_marked = False
+                while True:
+                    time.sleep(0.4)
+                    st = self.analyze_status()
+                    busy_now = bool(st.get("busy"))
+                    msg = str(st.get("message") or "")
+                    stage = _classify_analyze_stage(msg)
+                    now = time.time()
+                    changed = (msg != last_msg) or (stage != last_stage)
+                    if changed:
+                        last_progress_at = now
+                        stall_marked = False
+                    stage_changed = stage != last_stage
+                    stall_rec = None
+                    with self._chat_batch_lock:
+                        item = self._chat_batch_state["items"][idx]
+                        item["stage"] = stage
+                        item["message"] = msg or item.get("message", "")
+                        item["updated_at"] = now
+                        item["elapsed"] = round(now - item.get("started_at", now), 1)
+                        if stage_changed:
+                            item["history"].append({"at": now, "stage": stage, "message": msg})
+                            if len(item["history"]) > 200:
+                                del item["history"][:-200]
+                        stalled_for = round(now - last_progress_at, 1)
+                        if busy_now and not stall_marked and stalled_for >= threshold:
+                            stall_marked = True
+                            stall_rec = {
+                                "at": now,
+                                "friend": friend,
+                                "stage": stage,
+                                "message": msg,
+                                "seconds": stalled_for,
+                                "elapsed": item["elapsed"],
+                            }
+                            item["stalls"].append(stall_rec)
+                            self._chat_batch_state["stall_log"].append(stall_rec)
+                        if busy_now:
+                            self._chat_batch_state["message"] = (
+                                f"⏳ 正在批量解析：{friend}（{idx + 1}/{len(targets)}）"
+                            )
+                    last_stage = stage
+                    last_msg = msg
+                    if stall_rec is not None:
+                        self._log_operation(
+                            "批量解析·阶段停留过久",
+                            f"好友/群聊={friend} | 阶段={stage} | 已停留={stall_rec['seconds']}秒 | "
+                            f"当前提示={msg}",
+                        )
+                        self._batch_save_report()
+                    if not busy_now:
+                        break
+
+                final = self.analyze_status()
+                ok = str(final.get("status") or "") == "ok"
+                final_msg = str(final.get("message") or "")
+                now = time.time()
+                with self._chat_batch_lock:
+                    item = self._chat_batch_state["items"][idx]
+                    item.update(
+                        {
+                            "status": "ok" if ok else "error",
+                            "stage": "完成" if ok else "失败",
+                            "message": final_msg,
+                            "error": "" if ok else final_msg,
+                            "finished_at": now,
+                            "updated_at": now,
+                            "elapsed": round(now - item.get("started_at", now), 1),
+                        }
+                    )
+                    item["history"].append(
+                        {"at": now, "stage": "完成" if ok else "失败", "message": final_msg}
+                    )
+                    if ok:
+                        self._chat_batch_state["ok"] += 1
+                    else:
+                        self._chat_batch_state["failed"] += 1
+                    self._chat_batch_state["done"] += 1
+                self._batch_save_report()
+        except Exception as e:
+            self._log_operation("批量解析异常终止", str(e))
+            with self._chat_batch_lock:
+                self._chat_batch_state["message"] = f"批量解析异常终止：{e}"
+        finally:
+            now = time.time()
+            with self._chat_batch_lock:
+                st = self._chat_batch_state
+                st["busy"] = False
+                st["finished_at"] = now
+                st["current"] = ""
+                for it in st.get("items") or []:
+                    if it.get("status") == "pending":
+                        it["status"] = "skipped"
+                        it["stage"] = "未执行"
+                        it["message"] = "前序异常终止，未执行"
+                ok_n = st.get("ok", 0)
+                fail_n = st.get("failed", 0)
+                total_n = st.get("total", 0)
+                st["message"] = f"批量解析完成：成功 {ok_n} 位，失败 {fail_n} 位，共 {total_n} 位"
+                self._chat_batch_busy = False
+            self._batch_save_report()
+            self._log_operation(
+                "批量解析完成",
+                f"成功={ok_n} | 失败={fail_n} | 总数={total_n}",
+            )
+
+    def start_chat_analyze(self, friend: str, range_key: str, prompt: str, from_batch: bool = False) -> dict:
         friend = str(friend or "").strip()
         if not friend:
             raise ValueError("请先填写要解析的好友备注名！")
         if kb_engine is None:
             raise ValueError("知识库核心模块 knowledge_base.py 未加载！")
+        if not from_batch:
+            with self._chat_batch_lock:
+                if self._chat_batch_busy:
+                    raise ValueError("正在批量解析中，请等待当前批次完成或稍后再试。")
         with self._chat_analyze_lock:
             if self._chat_analyze_busy:
                 raise ValueError("正在解析聊天记录中，请稍候...")
