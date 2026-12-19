@@ -5,11 +5,13 @@ import {
   ContactsOutlined,
   IdcardOutlined,
   MessageOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons'
 import EnginePage from './EnginePage'
 import MyProfilePage from './MyProfilePage'
 import ContactProfilePage from './ContactProfilePage'
 import CustomReplyPage from './CustomReplyPage'
+import UsageNoticePage from './UsageNoticePage'
 import type { SettingsTabKey } from '../types'
 
 const SETTINGS_MENU = [
@@ -25,6 +27,13 @@ const SETTINGS_MENU = [
       { key: 'my-profile', icon: <IdcardOutlined />, label: '我的档案' },
       { key: 'contact-profile', icon: <ContactsOutlined />, label: '联系人档案' },
       { key: 'custom-reply', icon: <MessageOutlined />, label: '自定义回复' },
+    ],
+  },
+  {
+    type: 'group' as const,
+    label: '关于与声明',
+    children: [
+      { key: 'usage-notice', icon: <SafetyCertificateOutlined />, label: '使用声明' },
     ],
   },
 ]
@@ -64,6 +73,7 @@ export default function SettingsPage() {
         {tab === 'my-profile' && <MyProfilePage />}
         {tab === 'contact-profile' && <ContactProfilePage />}
         {tab === 'custom-reply' && <CustomReplyPage />}
+        {tab === 'usage-notice' && <UsageNoticePage />}
       </Content>
     </Layout>
   )

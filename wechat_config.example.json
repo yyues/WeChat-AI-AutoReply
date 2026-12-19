@@ -59,5 +59,12 @@
         "max_context_chars": 1800
     },
     "enable_image_vision": true,
-    "enable_voice_to_text": false
+    "enable_voice_to_text": false,
+    "stickers": {
+        "enabled": true,
+        "probability": 0.25,
+        "cooldown_seconds": 300,
+        "collect_received": true,
+        "auto_tag": true
+    }
 }

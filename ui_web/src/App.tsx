@@ -22,6 +22,7 @@ import {
   RobotOutlined,
   SearchOutlined,
   SettingOutlined,
+  SmileOutlined,
   TeamOutlined,
   ThunderboltOutlined,
   WechatOutlined,
@@ -36,6 +37,9 @@ import WhitelistPage from './pages/WhitelistPage'
 import KnowledgeBasePage from './pages/KnowledgeBasePage'
 import SandboxPage from './pages/SandboxPage'
 import ProactivePage from './pages/ProactivePage'
+import StickerPage from './pages/StickerPage'
+import UsageNoticeModal from './components/UsageNoticeModal'
+import { isUsageNoticeAcked } from './components/UsageNoticeContent'
 
 const NAV_ITEMS: { key: RouteKey; label: string; icon: React.ReactNode }[] = [
   { key: 'home', label: '控制台', icon: <HomeOutlined /> },
@@ -43,6 +47,7 @@ const NAV_ITEMS: { key: RouteKey; label: string; icon: React.ReactNode }[] = [
   { key: 'analyze', label: 'AI 解析', icon: <SearchOutlined /> },
   { key: 'whitelist', label: '白名单', icon: <TeamOutlined /> },
   { key: 'kb', label: '知识库', icon: <BookOutlined /> },
+  { key: 'stickers', label: '表情包', icon: <SmileOutlined /> },
   { key: 'sandbox', label: '测试沙盒', icon: <RobotOutlined /> },
 ]
 
@@ -116,7 +121,7 @@ function Shell({
       >
         <div
           className="title-drag pywebview-drag-region"
-          onDoubleClick={() => callWindow('toggle_maximize')}
+          data-tauri-drag-region="deep"
         >
           <WechatOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
           <Typography.Text strong style={{ fontSize: 13 }}>
@@ -206,6 +211,7 @@ function Shell({
           {route === 'analyze' && <AnalyzePage />}
           {route === 'whitelist' && <WhitelistPage />}
           {route === 'kb' && <KnowledgeBasePage />}
+          {route === 'stickers' && <StickerPage />}
           {route === 'sandbox' && <SandboxPage />}
           {route === 'settings' && <SettingsPage />}
         </Content>
@@ -217,6 +223,7 @@ function Shell({
 export default function App() {
   const [dark, setDark] = useState(getInitialDark)
   const [route, setRoute] = useState<RouteKey>('home')
+  const [noticeOpen, setNoticeOpen] = useState(() => !isUsageNoticeAcked())
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -234,6 +241,7 @@ export default function App() {
           route={route}
           setRoute={setRoute}
         />
+        <UsageNoticeModal open={noticeOpen} onAgree={() => setNoticeOpen(false)} />
       </AntdApp>
     </ConfigProvider>
   )

@@ -3,7 +3,6 @@ import type { ReactNode } from 'react'
 import {
   App as AntdApp,
   Button,
-  Checkbox,
   Empty,
   Flex,
   Form,
@@ -24,7 +23,6 @@ import {
   EditOutlined,
   FileTextOutlined,
   PlusOutlined,
-  ToolOutlined,
 } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
 import { del, errorText, get, post } from '../api'
@@ -35,7 +33,6 @@ const TextArea = Input.TextArea
 interface ContactRow {
   contact: string
   myPersona: string
-  skills: string
   summary: string
 }
 
@@ -198,7 +195,6 @@ function ContactProfileModal(props: {
   initialContact: string
   initialProfile: ContactProfile | null
   whitelist: string[]
-  availableSkills: string[]
   selfProfileNames: string[]
   defaultPersona: string
   templates: Record<string, string>
@@ -211,8 +207,6 @@ function ContactProfileModal(props: {
   const [submitting, setSubmitting] = useState(false)
   const [quickContact, setQuickContact] = useState<string | undefined>(undefined)
   const [tpl, setTpl] = useState<string | undefined>(undefined)
-  const [checkedSkills, setCheckedSkills] = useState<string[]>([])
-  const [extraSkills, setExtraSkills] = useState('')
   const contentValue = Form.useWatch('content', form) || ''
 
   const tplKeys = Object.keys(props.templates || {})
@@ -237,10 +231,6 @@ function ContactProfileModal(props: {
       my_persona: prof?.my_persona || '',
       content: prof?.content || '',
     })
-    const skills = prof?.skills || []
-    const availSet = new Set(props.availableSkills)
-    setCheckedSkills(skills.filter((s) => availSet.has(s)))
-    setExtraSkills(skills.filter((s) => !availSet.has(s)).join(', '))
     setQuickContact(undefined)
     setTpl(undefined)
   }, [props.open])
@@ -258,25 +248,14 @@ function ContactProfileModal(props: {
       return
     }
     const contact = String(values.contact || '').trim()
-    const extraList = String(extraSkills || '')
-      .replace(/，/g, ',')
-      .replace(/、/g, ',')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-    const skills = [...checkedSkills]
-    for (const s of extraList) {
-      if (!skills.includes(s)) skills.push(s)
-    }
     const profile: ContactProfile = {
       content: String(values.content || '')
         .replace(/\r\n/g, '\n')
         .trim(),
       my_persona: String(values.my_persona || '').trim(),
-      skills,
     }
-    if (!profile.content && !profile.my_persona && profile.skills.length === 0) {
-      message.warning({ content: '请至少填写档案内容（Markdown）或绑定一项内容，避免创建空档案。' })
+    if (!profile.content && !profile.my_persona) {
+      message.warning({ content: '请至少填写档案内容（Markdown）或选择「我的档案」，避免创建空档案。' })
       return
     }
     setSubmitting(true)
@@ -395,39 +374,9 @@ function ContactProfileModal(props: {
           </div>
         </Form>
 
-        <Flex align="center" gap={6} style={{ margin: '12px 0 6px' }}>
-          <ToolOutlined />
-          <Typography.Text strong>绑定 Skill（本地技能勾选，可多选）</Typography.Text>
-        </Flex>
-        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-          已扫描到 {props.availableSkills.length} 个本地技能（项目 skills/ 与 ~/.agents/skills/）；未在列表中的可下方手动填写
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+          如需给某位好友/群聊绑定专属技能（Skill），请到「白名单」页点击对应对象的「配置」设置。
         </Typography.Text>
-        <div
-          style={{
-            padding: 10,
-            border: `1px solid ${token.colorBorder}`,
-            borderRadius: token.borderRadius,
-            maxHeight: 150,
-            overflow: 'auto',
-          }}
-        >
-          <Checkbox.Group
-            value={checkedSkills}
-            onChange={(vals) => setCheckedSkills(vals as string[])}
-            style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
-            options={props.availableSkills.map((n) => ({ label: n, value: n }))}
-          />
-        </div>
-
-        <Typography.Text strong style={{ display: 'block', margin: '12px 0 6px' }}>
-          其他技能名（多个用逗号分隔，可选）
-        </Typography.Text>
-        <Input
-          value={extraSkills}
-          placeholder="例如：goutoujunshi, another-skill"
-          allowClear
-          onChange={(e) => setExtraSkills(e.target.value)}
-        />
       </Modal>
     </>
   )
@@ -464,7 +413,6 @@ export default function ContactProfilePage() {
       return {
         contact,
         myPersona: myPersona || `跟随默认（${data.default_persona}）`,
-        skills: (prof?.skills || []).join(', '),
         summary: plainMarkdownSummary(String(prof?.content || ''), 140),
       }
     })
@@ -482,47 +430,6 @@ export default function ContactProfilePage() {
       dataIndex: 'myPersona',
       width: 180,
       render: (v: string) => <span style={{ color: token.colorTextSecondary }}>{v}</span>,
-    },
-    {
-      title: '绑定 Skill',
-      dataIndex: 'skills',
-      width: 180,
-      render: (v: string, row) => {
-        const skills = (data?.contact_profiles?.[row.contact]?.skills || []).filter(Boolean)
-        if (skills.length === 0) {
-          return <span style={{ color: token.colorTextTertiary }}>—</span>
-        }
-        const shown = skills.slice(0, 2)
-        const rest = skills.slice(2)
-        return (
-          <Space size={4} wrap>
-            {shown.map((s) => (
-              <span
-                key={s}
-                style={{
-                  display: 'inline-block',
-                  padding: '0 6px',
-                  height: 20,
-                  lineHeight: '20px',
-                  fontSize: 12,
-                  borderRadius: 4,
-                  color: token.colorTextSecondary,
-                  background: token.colorFillSecondary,
-                }}
-              >
-                {s}
-              </span>
-            ))}
-            {rest.length > 0 && (
-              <Tooltip title={rest.join(', ')}>
-                <span style={{ fontSize: 12, color: token.colorTextTertiary }}>
-                  +{rest.length}
-                </span>
-              </Tooltip>
-            )}
-          </Space>
-        )
-      },
     },
     {
       title: '档案内容摘要（Markdown）',
@@ -642,7 +549,7 @@ export default function ContactProfilePage() {
     <Flex vertical gap={12} className="page">
       <PageHeader
         title="联系人档案"
-        description={`共 ${contactRows.length} 位 · 每位联系人/群聊一份 Markdown 文档，可自由增删小标题，并绑定我的档案与 Skill`}
+        description={`共 ${contactRows.length} 位 · 每位联系人/群聊一份 Markdown 文档，可自由增删小标题，并绑定我的档案`}
       />
 
       <Flex align="center" gap={8}>
@@ -680,7 +587,6 @@ export default function ContactProfilePage() {
           initialContact={contactModal.contact}
           initialProfile={contactModal.profile}
           whitelist={data.whitelist}
-          availableSkills={data.available_skills}
           selfProfileNames={Object.keys(data.self_profiles)}
           defaultPersona={data.default_persona}
           templates={data.contact_templates}

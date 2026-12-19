@@ -20,6 +20,7 @@ import {
   ClockCircleOutlined,
   DeleteOutlined,
   EditOutlined,
+  FolderOpenOutlined,
   PlusOutlined,
   ReloadOutlined,
   SendOutlined,
@@ -247,6 +248,14 @@ export default function ProactivePage() {
     }
   }
 
+  async function openFolder() {
+    try {
+      await post('/api/proactive/open-folder', {})
+    } catch (e) {
+      message.error(errorText(e))
+    }
+  }
+
   async function triggerGenerate(name: string) {
     try {
       const res = await post<{ message: string }>('/api/proactive/trigger', { contact: name })
@@ -336,13 +345,22 @@ export default function ProactivePage() {
         size="small"
         title="重点联系人计划"
         extra={
-          <Button icon={<PlusOutlined />} onClick={openNewPlan}>
-            添加联系人
-          </Button>
+          <Space>
+            <Button icon={<FolderOpenOutlined />} onClick={openFolder}>
+              配置文件夹（MD）
+            </Button>
+            <Button icon={<PlusOutlined />} onClick={openNewPlan}>
+              添加联系人
+            </Button>
+          </Space>
         }
       >
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          配置以 Markdown 文件维护：总设置见 proactive/settings.md，每个联系人对应 proactive/contacts/联系人名.md，
+          可直接编辑或从其他 AI 复制粘贴 MD 内容，刷新后自动生效。
+        </Typography.Text>
         {payload && payload.contacts.length === 0 ? (
-          <Typography.Text type="secondary">
+          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
             还没有配置联系人。先点右上角「添加联系人」，备注名要与微信白名单一致。
           </Typography.Text>
         ) : null}

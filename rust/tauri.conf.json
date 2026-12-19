@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WeChat AI AutoReply",
+  "version": "3.0.0",
+  "identifier": "com.yyues.wechat-ai-autoreply",
+  "build": {
+    "frontendDist": "../ui_web/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

@@ -160,10 +160,80 @@ body {
   user-select: text;
 }
 
-.sandbox-output-area {
+.sandbox-chat {
   flex: 1;
-  min-height: 200px !important;
-  resize: none;
-  font-family: 'Cascadia Mono', 'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace !important;
-  font-weight: 400 !important;
+  min-height: 160px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--log-border);
+  background: var(--log-bg);
+  color: var(--log-text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.sandbox-bubble {
+  max-width: min(760px, 88%);
+  padding: 8px 12px;
+  border-radius: 10px;
+  word-break: break-word;
+  user-select: text;
+}
+
+.sandbox-bubble-user {
+  background: #1677ff;
+  color: #ffffff;
+}
+
+.sandbox-bubble-user .sandbox-bubble-meta {
+  color: rgba(255, 255, 255, 0.8);
+  opacity: 1;
+}
+
+.sandbox-bubble-ai {
+  background: var(--log-bg);
+  color: var(--log-text);
+  border: 1px solid var(--log-border);
+}
+
+.sandbox-bubble-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sandbox-segment-preview {
+  display: block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--log-border);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sandbox-bubble-meta {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.72;
+}
+
+.sandbox-prompt-pre {
+  margin: 0;
+  padding: 10px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  border: 1px solid var(--log-border);
+  background: var(--log-bg);
+  color: var(--log-text);
+  font-family: 'Cascadia Mono', 'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  user-select: text;
 }

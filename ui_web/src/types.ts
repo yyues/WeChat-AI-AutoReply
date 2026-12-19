@@ -1,6 +1,6 @@
-export type RouteKey = 'home' | 'analyze' | 'whitelist' | 'kb' | 'sandbox' | 'proactive' | 'settings';
+export type RouteKey = 'home' | 'analyze' | 'whitelist' | 'kb' | 'sandbox' | 'proactive' | 'stickers' | 'settings';
 
-export type SettingsTabKey = 'engine' | 'my-profile' | 'contact-profile' | 'custom-reply';
+export type SettingsTabKey = 'engine' | 'my-profile' | 'contact-profile' | 'custom-reply' | 'usage-notice';
 
 export interface Status {
   wx_text: string;
@@ -46,7 +46,6 @@ export interface ContactEvent {
 export interface ContactProfile {
   content: string;
   my_persona: string;
-  skills: string[];
   /** 兼容字段：由后端根据 Markdown 正文的标准小节自动推导 */
   persona?: string;
   basic_info?: string;
@@ -98,6 +97,45 @@ export interface TargetConfig {
   my_persona: string;
   custom_replies: string[];
   member_profiles: string[];
+  skills: string[];
+  stickers_enabled?: boolean;
+}
+
+export interface StickerEntry {
+  id: string;
+  name: string;
+  file: string;
+  md5: string;
+  tags: string[];
+  description: string;
+  source: 'upload' | 'collected' | 'favorites' | string;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+  url: string;
+}
+
+export interface StickerConfig {
+  enabled: boolean;
+  probability: number;
+  cooldown_seconds: number;
+  collect_received: boolean;
+  auto_tag: boolean;
+}
+
+export interface StickerStats {
+  total: number;
+  enabled: number;
+  tagged: number;
+}
+
+export interface StickersPayload {
+  config: StickerConfig;
+  stickers: StickerEntry[];
+  stats: StickerStats;
+  message?: string;
+  added?: number;
+  errors?: string[];
 }
 
 export interface CustomReplyOption {
@@ -109,6 +147,7 @@ export interface ListBindingOptions {
   my_personas: string[];
   contact_profiles: string[];
   custom_replies: CustomReplyOption[];
+  available_skills: string[];
 }
 
 export interface ListsPayload {
@@ -117,25 +156,6 @@ export interface ListsPayload {
   blacklist: string[];
   target_configs: Record<string, TargetConfig>;
   options: ListBindingOptions;
-}
-
-export interface WechatCandidateFriend {
-  name: string;
-  username: string;
-}
-
-export interface WechatCandidateGroup {
-  name: string;
-  username: string;
-  owner: string;
-  owner_is_self: boolean;
-  member_count: number;
-}
-
-export interface WechatCandidatesPayload {
-  friends: WechatCandidateFriend[];
-  groups: WechatCandidateGroup[];
-  error: string;
 }
 
 export interface AnalyzeRange {
@@ -316,4 +336,155 @@ export interface ProactivePayload {
   stages: string[];
   stage_goals: Record<string, string>;
   defaults: Omit<ProactiveContactPlan, 'name'>;
+}
+
+export interface SandboxTargetInfo {
+  canonical: string;
+  username: string;
+  display_name: string;
+  send_name: string;
+  remark: string;
+  nick_name: string;
+  is_group: boolean;
+  resolution: 'whitelist_bound' | 'whitelist_db' | 'non_whitelist' | 'unresolved' | string;
+  error: string;
+}
+
+export interface SandboxGateInfo {
+  whitelist_mode: boolean;
+  in_whitelist: boolean;
+  in_blacklist: boolean;
+  blacklisted_by: string;
+  would_reply: boolean;
+  reason: string;
+  warnings: string[];
+}
+
+export interface SandboxMyPersonaInfo {
+  name: string;
+  bound: string;
+  fallback: boolean;
+  missing_binding: string;
+}
+
+export interface SandboxContactProfileInfo {
+  found: boolean;
+  name: string;
+  is_default: boolean;
+  event_count: number;
+  section_chars: number;
+}
+
+export interface SandboxSkillsInfo {
+  configured: string[];
+  loaded: string[];
+  missing: string[];
+  available_total: number;
+}
+
+export interface SandboxCustomRepliesInfo {
+  bound_only: boolean;
+  bound_names: string[];
+  enabled_total: number;
+  matched: string[];
+}
+
+export interface SandboxMemberProfilesInfo {
+  configured: string[];
+  included: string[];
+}
+
+export interface SandboxStickersInfo {
+  global_enabled: boolean;
+  target_enabled: boolean;
+  available_total: number;
+}
+
+export interface SandboxKnowledgeBaseInfo {
+  enabled: boolean;
+  mode: string;
+  enabled_docs: number;
+  hits: number;
+}
+
+export interface SandboxConfigInfo {
+  my_persona: SandboxMyPersonaInfo;
+  contact_profile: SandboxContactProfileInfo;
+  skills: SandboxSkillsInfo;
+  custom_replies: SandboxCustomRepliesInfo;
+  member_profiles: SandboxMemberProfilesInfo;
+  stickers: SandboxStickersInfo;
+  knowledge_base: SandboxKnowledgeBaseInfo;
+}
+
+export interface SandboxHistoryInfo {
+  available: boolean;
+  error: string;
+  db_count: number;
+  db_chars: number;
+  text: string;
+}
+
+export interface SandboxInspectPayload {
+  target: SandboxTargetInfo;
+  gate: SandboxGateInfo;
+  config: SandboxConfigInfo;
+  history: SandboxHistoryInfo;
+}
+
+export interface SandboxTurnInput {
+  role: 'user' | 'assistant';
+  text: string;
+  has_image?: boolean;
+}
+
+export interface SandboxRunPayload {
+  name: string;
+  username?: string;
+  kindHint?: string;
+  message: string;
+  groupSpeaker?: string;
+  turns: SandboxTurnInput[];
+  useDbHistory: boolean;
+  force: boolean;
+}
+
+export interface SandboxStickerDiagnostics {
+  tag: string;
+  global_enabled: boolean;
+  target_enabled: boolean;
+  matched_name: string;
+  would_send: boolean;
+  note: string;
+}
+
+export interface SandboxPromptDiagnostics {
+  system_prompt: string;
+  system_chars: number;
+  has_image: boolean;
+}
+
+export interface SandboxDiagnostics {
+  target: SandboxTargetInfo;
+  gate: SandboxGateInfo;
+  config: SandboxConfigInfo;
+  history: {
+    db_count: number;
+    db_chars: number;
+    sandbox_turns: number;
+  };
+  prompt: SandboxPromptDiagnostics;
+  elapsed: number;
+  empty_reply: boolean;
+}
+
+export interface SandboxRunResponse {
+  blocked: boolean;
+  blocked_reason: string;
+  error?: string;
+  reply: string;
+  final_reply: string;
+  segments?: string[];
+  sticker: SandboxStickerDiagnostics | null;
+  diagnostics?: SandboxDiagnostics;
 }

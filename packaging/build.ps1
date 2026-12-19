@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 param(
     [switch]$SkipFrontend,
-    [switch]$InstallDeps
+    [switch]$SkipRust
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,21 +10,34 @@ try {
 } catch {}
 
 $Root = Split-Path -Parent $PSScriptRoot
-$VenvPython = Join-Path $Root '.venv\Scripts\python.exe'
-$IndexHtml = Join-Path $Root 'ui_web\dist\index.html'
+$RustDir = Join-Path $Root 'rust'
+$UiDir = Join-Path $Root 'ui_web'
+$IndexHtml = Join-Path $UiDir 'dist\index.html'
 $DistDir = Join-Path $Root 'dist'
-$WorkDir = Join-Path $Root 'build\pyinstaller'
-$SpecFile = Join-Path $PSScriptRoot 'WeChatAI.spec'
-$PyLog = Join-Path $Root 'build\pyinstaller-build.log'
+$OutDir = Join-Path $DistDir 'WeChatAI'
+$BuildDir = Join-Path $Root 'build'
+$RustLog = Join-Path $BuildDir 'rust-build.log'
+
+function Find-Cargo {
+    $cmd = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @()
+    if ($env:CARGO_HOME) { $candidates += (Join-Path $env:CARGO_HOME 'bin\cargo.exe') }
+    $candidates += 'D:\Rust\cargo\bin\cargo.exe'
+    $candidates += (Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe')
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $null
+}
 
 $StepNames = @('检查构建环境')
 if (-not $SkipFrontend) { $StepNames += '构建前端 (ui_web)' }
-$StepNames += 'PyInstaller 打包'
+if (-not $SkipRust) { $StepNames += '编译 Rust 桌面程序' }
 $StepNames += '整理输出产物'
 $TotalSteps = $StepNames.Count
 $StepIndex = 0
 $ScriptStart = Get-Date
-
 
 function Write-Step([int]$Index, [string]$Text) {
     Write-Host ''
@@ -38,46 +51,45 @@ function Write-StepDone([datetime]$Started) {
     Write-Host ("  完成，耗时 {0:N1} 秒" -f $span.TotalSeconds) -ForegroundColor Green
 }
 
-
 Write-Host ''
-Write-Host '微信 AI 回复助手 · 一键打包' -ForegroundColor White
+Write-Host '微信 AI 回复助手 · Rust/Tauri 一键构建' -ForegroundColor White
 Write-Host ("项目目录：{0}" -f $Root)
 Write-Host ("开始时间：{0}" -f $ScriptStart.ToString('yyyy-MM-dd HH:mm:ss'))
 if ($SkipFrontend) { Write-Host '已启用 -SkipFrontend：跳过前端构建' -ForegroundColor Yellow }
+if ($SkipRust) { Write-Host '已启用 -SkipRust：跳过 Rust 编译' -ForegroundColor Yellow }
 
 try {
     # ---------- 1. 环境检查 ----------
     $stepStart = Get-Date
     Write-Step (++$StepIndex) $StepNames[$StepIndex - 1]
-    if (-not (Test-Path $VenvPython)) {
-        throw "未找到虚拟环境：$VenvPython，请先创建 .venv 并安装 requirements.txt"
-    }
-    $pyVersion = & $VenvPython -c "import sys; print(sys.version.split()[0])"
-    Write-Host ("  Python：{0}（{1}）" -f $pyVersion, $VenvPython)
 
-    if ($InstallDeps) {
-        Write-Host '  正在安装 Python 依赖（requirements.txt）...'
-        & $VenvPython -m pip install -r (Join-Path $Root 'requirements.txt')
-        if ($LASTEXITCODE -ne 0) { throw 'Python 依赖安装失败' }
+    $Cargo = Find-Cargo
+    if (-not $Cargo) {
+        throw '未找到 cargo。请先安装 Rust 工具链（https://rustup.rs），并确认 cargo 已加入 PATH。'
     }
+    if ($Cargo -ieq 'D:\Rust\cargo\bin\cargo.exe') {
+        $env:CARGO_HOME = 'D:\Rust\cargo'
+        $env:RUSTUP_HOME = 'D:\Rust\rustup'
+    }
+    $CargoBin = Split-Path -Parent $Cargo
+    $Rustc = Join-Path $CargoBin 'rustc.exe'
+    $env:Path = "$CargoBin;$env:Path"
 
-    & $VenvPython -c 'import PyInstaller' 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host '  未检测到 PyInstaller，正在安装...' -ForegroundColor Yellow
-        & $VenvPython -m pip install 'pyinstaller>=6.10'
-        if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 安装失败' }
+    $cargoVersion = (& $Cargo --version) -join ' '
+    Write-Host ("  Cargo：{0}（{1}）" -f $cargoVersion, $Cargo)
+    if (Test-Path $Rustc) {
+        $rustcVersion = (& $Rustc --version) -join ' '
+        Write-Host ("  Rust：{0}" -f $rustcVersion)
     }
-    $pyiVersion = & $VenvPython -c "import PyInstaller; print(PyInstaller.__version__)"
-    Write-Host ("  PyInstaller：{0}" -f $pyiVersion)
     Write-StepDone $stepStart
 
     # ---------- 2. 前端构建 ----------
     if (-not $SkipFrontend) {
         $stepStart = Get-Date
         Write-Step (++$StepIndex) $StepNames[$StepIndex - 1]
-        $UiDir = Join-Path $Root 'ui_web'
-        $Npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
-        if (-not $Npm) { throw '未找到 npm，请先安装 Node.js' }
+        $NpmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        if (-not $NpmCmd) { throw '未找到 npm，请先安装 Node.js（建议 18+）' }
+        $Npm = $NpmCmd.Source
         if (-not (Test-Path (Join-Path $UiDir 'node_modules'))) {
             Write-Host '  首次构建，正在执行 npm install...' -ForegroundColor Yellow
             Push-Location $UiDir
@@ -100,59 +112,71 @@ try {
     }
 
     if (-not (Test-Path $IndexHtml)) {
-        throw "未找到前端构建产物：$IndexHtml"
+        throw "未找到前端构建产物：$IndexHtml（请去掉 -SkipFrontend 后重新构建）"
     }
 
-    # ---------- 3. PyInstaller 打包 ----------
-    $stepStart = Get-Date
-    Write-Step (++$StepIndex) $StepNames[$StepIndex - 1]
-    Write-Host '  正在分析依赖并收集文件，首次构建可能需要数分钟，请勿关闭窗口...'
-    Write-Host ("  完整日志：{0}" -f $PyLog)
-    Write-Host ''
+    # ---------- 3. Rust 编译 ----------
+    $ReleaseExe = Join-Path $RustDir 'target\release\wechat-ai-autoreply.exe'
+    if (-not $SkipRust) {
+        $stepStart = Get-Date
+        Write-Step (++$StepIndex) $StepNames[$StepIndex - 1]
+        Write-Host '  正在执行 cargo build --release，首次编译可能需要数分钟，请勿关闭窗口...'
+        Write-Host ("  完整日志：{0}" -f $RustLog)
+        Write-Host ''
+        New-Item -ItemType Directory -Force $BuildDir | Out-Null
 
-    New-Item -ItemType Directory -Force (Split-Path -Parent $PyLog) | Out-Null
-    $env:PYTHONUNBUFFERED = '1'
-    $env:PYTHONIOENCODING = 'utf-8'
-
-    $pyiArgs = @(
-        '--noconfirm', '--clean', '--log-level', 'INFO',
-        '--distpath', $DistDir, '--workpath', $WorkDir, $SpecFile
-    )
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $VenvPython -m PyInstaller @pyiArgs 2>&1 | Tee-Object -FilePath $PyLog | ForEach-Object {
-            $line = [string]$_
-            if ($line -match 'ERROR|Traceback|Exception') {
-                Write-Host ("  " + $line) -ForegroundColor Red
-            } elseif ($line -match 'WARNING: (Library|lib not found|Hidden import)') {
-                Write-Host ("  " + $line) -ForegroundColor Yellow
-            } elseif ($line -match 'INFO: (Analy|Process|Look|Includ|Extend|Writ|Copy|Creat|Check|Append|Fix|Embed|Remov|Initial|Determ|Collect|Cach|Load|Updat|Warnings|Build|Graph|Running|Patching)') {
-                Write-Host ("  " + $line) -ForegroundColor Gray
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $Cargo build --release --manifest-path (Join-Path $RustDir 'Cargo.toml') 2>&1 | Tee-Object -FilePath $RustLog | ForEach-Object {
+                $line = [string]$_
+                if ($line -match 'error(\[|:)|failed') {
+                    Write-Host ("  " + $line) -ForegroundColor Red
+                } elseif ($line -match 'warning:') {
+                    Write-Host ("  " + $line) -ForegroundColor Yellow
+                } elseif ($line -match 'Compiling|Finished|Building') {
+                    Write-Host ("  " + $line) -ForegroundColor Gray
+                }
             }
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
         }
-        $exitCode = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prevEap
+        if ($exitCode -ne 0) {
+            throw ("Rust 编译失败，请查看日志：{0}" -f $RustLog)
+        }
+        if (-not (Test-Path $ReleaseExe)) {
+            throw ("未找到编译产物：{0}" -f $ReleaseExe)
+        }
+        Write-StepDone $stepStart
+    } elseif (-not (Test-Path $ReleaseExe)) {
+        throw ("未找到 Release 产物：{0}，请去掉 -SkipRust 后重新构建" -f $ReleaseExe)
     }
-
-    if ($exitCode -ne 0) {
-        throw ("PyInstaller 打包失败，请查看日志：{0}" -f $PyLog)
-    }
-    Write-StepDone $stepStart
 
     # ---------- 4. 整理产物 ----------
     $stepStart = Get-Date
     Write-Step (++$StepIndex) $StepNames[$StepIndex - 1]
-    $OutDir = Join-Path $DistDir 'WeChatAI'
-    if (-not (Test-Path $OutDir)) { throw "未找到打包输出目录：$OutDir" }
 
-    Copy-Item (Join-Path $Root 'wechat_config.example.json') $OutDir -Force
-    Copy-Item (Join-Path $Root 'wechat_proactive_ai.ico') $OutDir -Force
+    if (Test-Path $OutDir) {
+        Remove-Item -LiteralPath $OutDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force (Join-Path $OutDir 'ui_web') | Out-Null
+
+    Copy-Item -LiteralPath $ReleaseExe -Destination (Join-Path $OutDir 'wechat-ai-autoreply.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $UiDir 'dist') -Destination (Join-Path $OutDir 'ui_web\dist') -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $Root 'wechat_config.example.json') -Destination $OutDir -Force
+    Copy-Item -LiteralPath (Join-Path $Root 'wechat_proactive_ai.ico') -Destination $OutDir -Force
+    if (Test-Path (Join-Path $Root 'skills')) {
+        Copy-Item -LiteralPath (Join-Path $Root 'skills') -Destination (Join-Path $OutDir 'skills') -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force (Join-Path $OutDir 'knowledge_base\files') | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $OutDir 'runtime') | Out-Null
+
     $TotalMB = ((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
     Write-Host ("  输出目录：{0}" -f $OutDir)
     Write-Host ("  产物体积：{0:N1} MB" -f $TotalMB)
-    Write-Host '  包含：微信AI回复助手.exe、wechat_ai_bot_dev.exe、_internal'
+    Write-Host '  包含：wechat-ai-autoreply.exe、ui_web\dist、skills、wechat_config.example.json'
+    Write-Host '  首次运行：将 wechat_config.example.json 复制为 wechat_config_dev.json 并填写配置。'
     Write-StepDone $stepStart
 
     $totalSpan = (Get-Date) - $ScriptStart
@@ -165,5 +189,5 @@ try {
 } catch {
     Write-Host ''
     Write-Host ('构建失败：' + $_.Exception.Message) -ForegroundColor Red
-    throw
+    exit 1
 }

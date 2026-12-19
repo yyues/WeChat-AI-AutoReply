@@ -3,14 +3,13 @@ chcp 65001 >nul
 title WeChat AI AutoReply - Build
 cd /d "%~dp0"
 echo ============================================================
-echo  WeChat AI AutoReply - Build
-echo  Progress is shown step by step below
+echo  WeChat AI AutoReply - Rust/Tauri Build
 echo ============================================================
 echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0packaging\build.ps1" %*
 if errorlevel 1 (
     echo.
-    echo Build failed. Check the log above or build\pyinstaller-build.log
+    echo Build failed. Check the output above or build\rust-build.log
     pause
     exit /b 1
 )
